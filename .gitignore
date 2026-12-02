@@ -23,6 +23,9 @@ RELEASE_GUIDE.md
 music.db
 music.db-wal
 music.db-shm
+# ...but the packaged seed itself is source: build.ps1 bundles it and a fresh
+# checkout cannot package or run the tests without it.
+!src/league_cast_assist/music/seed/music.db
 settings.json
 .tmp/
 pytest-of-*/
