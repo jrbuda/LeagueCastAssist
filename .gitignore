@@ -27,3 +27,7 @@ settings.json
 .tmp/
 pytest-of-*/
 __seed_probe__*
+
+# Local agent tooling and the handed-over telestrator source (not part of the app)
+.opencode/
+RemoteTelestrator.zip
