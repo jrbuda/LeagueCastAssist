@@ -75,16 +75,20 @@ def test_password_is_carried_into_both_links(make_page) -> None:  # noqa: ANN001
     assert "password=hunter%202" in page._control_url.text()
 
 
-def test_links_follow_a_locally_hosted_relay(make_page) -> None:  # noqa: ANN001
+def test_links_always_point_at_the_hosted_relay(make_page) -> None:  # noqa: ANN001
     settings = AppSettings()
     settings.telestrator.room_code = "cast-one"
+    # Even a stale setting that asks for a local relay must not produce
+    # loopback links: the app has no hosting mode any more.
     settings.telestrator.relay_url = ""
-    settings.telestrator.port = 9123
 
     page = make_page(settings)
 
-    assert page._overlay_url.text() == "http://127.0.0.1:9123/overlay?room=cast-one"
-    assert page._host_check.isChecked() is True
+    assert page._overlay_url.text() == (
+        "https://lca.budaslounge.com/telestrator/overlay?room=cast-one"
+    )
+    assert page._ws_url() == HOSTED_RELAY_URL
+    assert not hasattr(page, "_host_check")
 
 
 def test_no_code_means_no_links_until_one_is_picked(make_page) -> None:  # noqa: ANN001
@@ -93,11 +97,18 @@ def test_no_code_means_no_links_until_one_is_picked(make_page) -> None:  # noqa:
 
     page = make_page(settings)
 
-    assert page._host_check.isChecked() is False
     assert page._overlay_url.text() == ""
     assert settings.telestrator.relay_url == HOSTED_RELAY_URL
-    # A code can be generated in either mode now: rooms are per code.
     assert page._new_code_button.isEnabled() is True
+
+
+def test_display_name_is_on_the_drawing_tab_not_hidden(make_page) -> None:  # noqa: ANN001
+    settings = AppSettings()
+    page = make_page(settings)
+
+    caster_tab = page._roles.widget(0)
+    assert page._caster_edit.parent() is caster_tab
+    assert page._caster_edit.isVisibleTo(caster_tab)
 
 
 def test_new_code_is_usable_and_memorable(make_page) -> None:  # noqa: ANN001

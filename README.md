@@ -79,9 +79,9 @@ strokes are merged centrally, and one transparent browser page composites every 
   a commentator off air by copying their name.
 - **OBS** adds one Browser Source pointing at `/overlay` with the room code. It is 1920x1080, transparent,
   and needs no CSS or green screen.
-- **Local or hosted.** By default the app uses the hosted relay at
-  `wss://lca.budaslounge.com/telestrator/ws`; **Run relay on this machine** starts the same relay on
-  loopback for a same-machine or LAN cast.
+- **Hosted only.** The app always talks to the shared relay at
+  `wss://lca.budaslounge.com/telestrator/ws`. There is nothing to run or configure: a room is a code,
+  and a code only works if everyone reaches the same relay.
 - Server code and operations: `server/telestrator/README.md`.
 
 ## Development

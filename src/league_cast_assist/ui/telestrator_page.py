@@ -17,7 +17,6 @@ from urllib.parse import quote
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -27,14 +26,13 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from league_cast_assist.config import AppSettings, save_settings
-from league_cast_assist.telestrator import ControlLink, RelayServer
+from league_cast_assist.telestrator import ControlLink
 from league_cast_assist.telestrator.protocol import (
     MAX_LAYERS,
     MAX_PASSWORD_LENGTH,
@@ -50,7 +48,6 @@ CONTROL_URL_HINT = (
 )
 OVERLAY_URL_HINT = "Paste into an OBS Browser Source: 1920x1080, transparent, no CSS."
 HOSTED_RELAY_URL = "wss://lca.budaslounge.com/telestrator/ws"
-HOSTED_PUBLIC_URL = "https://lca.budaslounge.com/telestrator"
 
 # Short, unambiguous words plus three digits: a code like "ember-412" can be said
 # out loud without spelling anything, unlike a random string.
@@ -189,7 +186,6 @@ class TelestratorPage(QWidget):
         self.setObjectName("Telestrator")
 
         self._settings = settings
-        self._relay: RelayServer | None = None
         self._link: ControlLink | None = None
         self._overlay = None
         self._publisher = None
@@ -278,6 +274,19 @@ class TelestratorPage(QWidget):
             )
         )
 
+        name_row = QHBoxLayout()
+        name_row.addWidget(QLabel("Your name"))
+        self._caster_edit = QLineEdit(self._settings.telestrator.caster_id)
+        self._caster_edit.setPlaceholderText("blank → caster1, caster2, …")
+        self._caster_edit.setToolTip(
+            "The name the producer sees in the commentator list. Saved on this "
+            "machine; left blank, the relay numbers you."
+        )
+        self._caster_edit.editingFinished.connect(self._on_caster_changed)
+        name_row.addWidget(self._caster_edit, 1)
+        layout.addLayout(name_row)
+        layout.addWidget(_muted("Leave it blank and you will be caster1, caster2, …"))
+
         actions = QHBoxLayout()
         self._draw_button = QPushButton("Start drawing")
         self._draw_button.setMinimumHeight(38)
@@ -298,24 +307,8 @@ class TelestratorPage(QWidget):
         )
         layout.addWidget(self._draw_hint)
 
-        self._build_caster_advanced(layout)
         layout.addStretch(1)
         return page
-
-    def _build_caster_advanced(self, layout: QVBoxLayout) -> None:
-        body, content = self._collapsible(layout, "Advanced")
-        self._caster_edit = QLineEdit(self._settings.telestrator.caster_id)
-        self._caster_edit.setPlaceholderText("blank → caster1, caster2, …")
-        self._caster_edit.setToolTip(
-            "The name the producer sees. Saved on this machine; blank lets the relay number you."
-        )
-        self._caster_edit.editingFinished.connect(self._on_caster_changed)
-
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Display name"))
-        row.addWidget(self._caster_edit, 1)
-        content.addLayout(row)
-        body.setVisible(False)
 
     def _build_producer_tab(self) -> QWidget:
         page = QWidget()
@@ -379,29 +372,7 @@ class TelestratorPage(QWidget):
             self._link_row("Co-producer controls", "control", CONTROL_URL_HINT)
         )
 
-        host_row = QHBoxLayout()
-        self._host_check = QCheckBox("Host the room on this machine")
-        self._host_check.setToolTip(
-            "Only for a same-machine/LAN cast. Leave off so commentators anywhere can join."
-        )
-        self._host_check.setChecked(not self._settings.telestrator.relay_url.strip())
-        self._host_check.toggled.connect(self._on_host_toggled)
-        host_row.addWidget(self._host_check)
-
-        host_row.addWidget(QLabel("Port"))
-        self._port_spin = QSpinBox()
-        self._port_spin.setRange(1024, 65535)
-        self._port_spin.setValue(self._settings.telestrator.port)
-        self._port_spin.setFixedWidth(90)
-        self._port_spin.valueChanged.connect(self._on_port_changed)
-        host_row.addWidget(self._port_spin)
-        host_row.addStretch(1)
-        content.addLayout(host_row)
-
-        self._host_label = _muted("")
-        content.addWidget(self._host_label)
         body.setVisible(False)
-        self._refresh_host_label()
 
     def _link_row(self, label: str, kind: str, hint: str) -> QWidget:
         holder = QWidget()
@@ -459,21 +430,17 @@ class TelestratorPage(QWidget):
 
     # ── connection lifecycle ───────────────────────────────────────────────
     def _ws_url(self) -> str:
-        target = self._settings.telestrator.relay_url.strip()
-        if target:
-            return target
-        return f"ws://127.0.0.1:{self._settings.telestrator.port}/ws"
+        # The app only ever talks to the hosted relay: producers should not have
+        # to run a server, and a loopback room silently excludes everyone else.
+        return self._settings.telestrator.relay_url.strip() or HOSTED_RELAY_URL
 
     def _http_base(self) -> str:
         settings = self._settings.telestrator
-        if not settings.relay_url.strip():
-            return f"http://127.0.0.1:{settings.port}"
-
         public = settings.public_url.strip().rstrip("/")
         if public:
             return public
 
-        base = settings.relay_url.strip()
+        base = settings.relay_url.strip() or HOSTED_RELAY_URL
         return base.split("/ws", 1)[0].replace("wss://", "https://").replace("ws://", "http://")
 
     def _join(self) -> None:
@@ -495,15 +462,6 @@ class TelestratorPage(QWidget):
         save_settings(self._settings)
         self._refresh_links()
 
-        if not settings.relay_url.strip() and self._relay is None:
-            try:
-                self._relay = RelayServer(port=settings.port)
-                self._relay.start()
-            except RuntimeError as error:
-                self._relay = None
-                QMessageBox.warning(self, "Telestrator", str(error))
-                return
-
         self._connect()
         self._joined = True
         self._refresh_links()
@@ -512,9 +470,6 @@ class TelestratorPage(QWidget):
     def _leave(self) -> None:
         self._stop_drawing()
         self._disconnect()
-        if self._relay is not None:
-            self._relay.stop()
-            self._relay = None
         self._joined = False
         self._layers = {}
         self._render_casters()
@@ -631,27 +586,9 @@ class TelestratorPage(QWidget):
         self._overlay_url.setText(f"{base}/overlay?{query}")
         self._control_url.setText(f"{base}/control?{query}")
 
-    def _refresh_host_label(self) -> None:
-        settings = self._settings.telestrator
-        if settings.relay_url.strip():
-            self._host_label.setText(
-                "Using the hosted relay. Commentators anywhere can join with the code."
-            )
-        else:
-            self._host_label.setText(
-                f"Relay runs here on ws://127.0.0.1:{settings.port}/ws — only this machine "
-                "or your LAN can reach it."
-            )
-
-        hosting = not settings.relay_url.strip()
-        self._port_spin.setEnabled(hosting)
-        self._host_check.blockSignals(True)
-        self._host_check.setChecked(hosting)
-        self._host_check.blockSignals(False)
-
     def _update_buttons(self) -> None:
         self._join_button.setEnabled(not self._joined)
-        self._leave_button.setEnabled(self._joined or self._relay is not None)
+        self._leave_button.setEnabled(self._joined)
         self._draw_button.setEnabled(True)
 
     # ── drawing surface ────────────────────────────────────────────────────
@@ -796,30 +733,8 @@ class TelestratorPage(QWidget):
         self._settings.telestrator.caster_id = self._caster_edit.text().strip()
         save_settings(self._settings)
 
-    def _on_port_changed(self, value: int) -> None:
-        self._settings.telestrator.port = value
-        save_settings(self._settings)
-        self._refresh_links()
-        self._refresh_host_label()
-
-    def _on_host_toggled(self, checked: bool) -> None:
-        settings = self._settings.telestrator
-        settings.relay_url = "" if checked else HOSTED_RELAY_URL
-        settings.public_url = f"http://127.0.0.1:{settings.port}" if checked else HOSTED_PUBLIC_URL
-        save_settings(self._settings)
-
-        if self._joined:
-            self._leave()
-            self._join()
-        else:
-            self._refresh_host_label()
-            self._refresh_links()
-
     def shutdown(self) -> None:
         """Stop every background worker (called when the app closes)."""
         self._poll.stop()
         self._stop_drawing()
         self._disconnect()
-        if self._relay is not None:
-            self._relay.stop()
-            self._relay = None

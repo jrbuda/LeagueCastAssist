@@ -7,16 +7,17 @@ One process serves every room:
 * ``/ws``       the WebSocket every page and every drawing client uses
 * ``/health``   room/peer counts for uptime checks
 
-and it is the same code in both places it runs: bundled inside LeagueCastAssist
-("host on this machine", loopback only) and as a systemd unit behind Apache for
-remote commentators (``lca.budaslounge.com/telestrator``).
+It runs as a systemd unit behind Apache for remote commentators
+(``lca.budaslounge.com/telestrator``). The desktop app only ever talks to that
+hosted relay; ``RelayServer`` below exists so the test suite can run a real
+server in-process, not as a product feature.
 
 A room is just a code two people type. Whoever hosts picks it, the cast types
 the same one, and the relay puts them in the same room -- there is no account,
 no lobby and no server-side code registry to keep in sync. That makes the code
 the only credential, so rooms are bounded (count, peers, message rate) and
 cross-origin WebSocket handshakes are refused: a web page on another site must
-not be able to reach a loopback relay the producer is running.
+not be able to drive the relay on somebody else's behalf.
 """
 
 from __future__ import annotations
@@ -326,11 +327,10 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
 
 # ── embedded relay (used by the desktop app) ───────────────────────────────
 class RelayServer:
-    """Run the relay on a background thread inside the LeagueCastAssist process.
+    """Run the relay on a background thread -- used by the test suite.
 
-    The app only ever hosts on loopback: commentators on the LAN reach it
-    through the producer's machine, and remote ones use the hosted relay. That
-    keeps a "start the telestrator" click from opening a port to the internet.
+    The shipped app does not host a relay: a loopback room would exclude every
+    other commentator, so the app always connects to the hosted service.
     """
 
     def __init__(self, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:

@@ -189,13 +189,13 @@ other's screen, only the merged strokes.
   which case the relay assigns the first free `casterN`. A name held by a different client instance is
   refused (409) rather than taken over, so nobody can evict a commentator by reusing their name.
 - **Transport.** WebSocket JSON (`snapshot`, `hello`, `clear`, `state`, `control`, `error`), protocol
-  versioned in `hello`. One implementation runs both in-process (loopback, `Run relay on this machine`)
-  and as the hosted systemd service behind `lca.budaslounge.com/telestrator`; the app speaks to either
-  through the same client.
+  versioned in `hello`. The app only ever speaks to the hosted relay behind
+  `lca.budaslounge.com/telestrator`: producers run no server, and a loopback room would silently exclude
+  every other commentator. The same module still runs standalone under systemd for that service.
 - **Bounded by construction.** Rooms (64), commentators per room, viewers per room, connections per IP,
   message rate, stroke/point counts and message size are all capped, so an anonymous public relay cannot
-  be turned into a memory or CPU amplifier. Cross-origin WebSocket handshakes are refused, which stops a
-  random web page from driving a loopback relay the producer is running.
+  be turned into a memory or CPU amplifier. Cross-origin WebSocket handshakes are refused, so a random
+  web page cannot drive the relay on a commentator's behalf.
 
 ### Debug Simulation
 

@@ -29,8 +29,9 @@
 2. **Only capitalisation is folded.** `Friday-Night` == `friday-night`, but `friday night` is rejected
    rather than rewritten into `friday-night` -- a typo must not silently drop someone into a room whose
    code they did not type.
-3. **Same code everywhere.** The desktop app and the hosted relay run literally the same module, so a
-   local room and a hosted room cannot drift apart.
+3. **Hosted only.** The app always talks to the hosted relay; producers run nothing and cannot
+   accidentally create a loopback room that excludes everyone else. The relay stays a single module so
+   the app and the service cannot drift apart.
 4. **The overlay stays a separate window.** It has to sit over Discord's popout, so it cannot live inside
    the app's tab; the tab is the producer's console.
 5. **Code + optional password.** Whoever opens the room may set a password; `/health` exposes counts only,
@@ -74,8 +75,8 @@
 5. **Packaging validation.** `aiohttp` is a new runtime dependency and the pages are new `--add-data`
    entries; a PyInstaller build must be run and the telestrator opened from the built exe (owner: manual
    QA pass).
-6. **Settings surface.** Relay URL overrides currently live only on the page (hosted vs local). If a
-   third deployment appears, promote it to Settings → Telestrator.
+6. **Settings surface.** The relay URL is a config default only; if a second deployment ever appears,
+   expose it in Settings → Telestrator.
 7. **Observability.** `/health` covers uptime; a per-room counter of rejected frames would make abusive
    clients visible without reading journals.
 8. **Accessibility/i18n.** Not started, consistent with the rest of the app.
@@ -103,7 +104,7 @@ The page was rebuilt around the two people who actually use it, after looking at
 | 4 group boxes, 12 visible controls, two long URLs on screen | code + password + Join, one role tab, one button |
 | "Room key", "Capture links", "Drawing surface", "Commentators" | "I'm drawing" / "I'm producing", plain sentences |
 | Every window title on the machine in a dropdown | searchable picker, League window pinned to the top |
-| Relay port, host-local checkbox, display name all visible | folded under one **Advanced** toggle |
+| Relay port, host-local checkbox, display name all visible | display name promoted to the drawing tab, hosting removed |
 | Overlay buttons with no explanation | tooltips on all 12 ("Click through to the app underneath", …) |
 | Writing lagged behind the pointer | finished strokes are baked into a pixmap: 7.2 → 0.2 ms per repaint at 200 strokes |
 | No way to wipe the board | toolbar **Clear** (Ctrl+Z restores it) |

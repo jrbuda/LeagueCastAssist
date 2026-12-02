@@ -93,7 +93,6 @@ class TelestratorSettings(BaseModel):
     room_password: str = ""
     # Legacy single-room key, migrated into room_code on load.
     room_key: str = ""
-    port: int = Field(default=8765, ge=1024, le=65535)
     # Public address used to build the OBS/overlay links; empty means loopback.
     public_url: str = "https://lca.budaslounge.com/telestrator"
     # Window the drawing overlay attaches to (case-insensitive title substring).
