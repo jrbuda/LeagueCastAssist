@@ -180,10 +180,10 @@ class StaticDataService:
                     champion = await self.champion(champion_id)
                 self._check_cancelled()
                 completed[0] += 1
-                self._report_progress("Loading champion ability data", completed[0], total)
+                self._report_progress("Preparing champion abilities", completed[0], total)
                 return champion
 
-            self._report_progress("Loading champion ability data", 0, total)
+            self._report_progress("Preparing champion abilities", 0, total)
             self._download_assets = False
             try:
                 champions = await asyncio.gather(
@@ -455,7 +455,7 @@ class StaticDataService:
             return
 
         total = len(to_download)
-        self._report_progress("Loading item/champion icons", 0, total)
+        self._report_progress("Downloading icons", 0, total)
         completed = [0]
         sem = asyncio.Semaphore(_CONCURRENT_DOWNLOADS)
 
@@ -466,7 +466,7 @@ class StaticDataService:
             except ValueError:
                 LOGGER.warning("Skipping invalid asset path: %s", asset_path)
                 completed[0] += 1
-                self._report_progress("Loading item/champion icons", completed[0], total)
+                self._report_progress("Downloading icons", completed[0], total)
                 return
             target.parent.mkdir(parents=True, exist_ok=True)
             async with sem:
@@ -481,7 +481,7 @@ class StaticDataService:
                 except (httpx.HTTPError, OSError, ValueError):
                     LOGGER.warning("Asset download failed: %s", asset_path, exc_info=True)
             completed[0] += 1
-            self._report_progress("Loading item/champion icons", completed[0], total)
+            self._report_progress("Downloading icons", completed[0], total)
 
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
@@ -634,7 +634,7 @@ class StaticDataService:
             return self._string_table_cache
 
         self._check_cancelled()
-        self._report_progress("Loading tooltip text", 0, 1)
+        self._report_progress("Preparing ability text", 0, 1)
         relative_path = "game/en_us/data/menu/en_us/lol.stringtable.json"
         target = self._cache_root / relative_path
         data = self._read_json(relative_path)
@@ -652,7 +652,7 @@ class StaticDataService:
                 self._write_bytes_atomic(target, response.content)
             except (httpx.HTTPError, OSError, UnicodeDecodeError, ValueError):
                 self._string_table_cache = {}
-                self._report_progress("Loading tooltip text", 1, 1)
+                self._report_progress("Preparing ability text", 1, 1)
                 return {}
             data = self._read_json(relative_path)
 
@@ -666,7 +666,7 @@ class StaticDataService:
             for key, value in entries.items()
             if isinstance(value, str)
         }
-        self._report_progress("Loading tooltip text", 1, 1)
+        self._report_progress("Preparing ability text", 1, 1)
         return self._string_table_cache
 
     def _read_json(self, relative_path: str) -> Any:

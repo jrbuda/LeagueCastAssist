@@ -69,6 +69,7 @@ class AppController:
         self._last_lcu_poll = 0.0
         self._has_live_state = False
         self._running = False
+        self._loading_context = ""
 
     @property
     def state(self) -> MatchState:
@@ -139,10 +140,33 @@ class AppController:
         return False
 
     async def _initialize_static_data(self) -> None:
-        self._set_loading(True, "Loading CommunityDragon metadata", 0, 2)
-        self._status_callback("Loading CommunityDragon data")
+        self._set_loading(True, "Checking champion and item data", 0, 0)
+        self._status_callback("Checking champion and item data")
         try:
             version_status = await self._static_data.patch_version_status()
+
+            # A patch (or a first run) means re-downloading the icon/ability
+            # cache: ~900 files. Say so plainly instead of leaving a spinner
+            # unexplained, because it is the slowest launch a producer will see.
+            if version_status.update_available:
+                self._loading_context = "New patch"
+                message = (
+                    "New patch: updating champion and item data (one time, "
+                    "this can take a minute)"
+                )
+            elif version_status.cached_version is None:
+                self._loading_context = "First run"
+                message = (
+                    "First run: downloading champion and item data (one time, "
+                    "this can take a minute)"
+                )
+            else:
+                self._loading_context = ""
+                message = "Checking champion and item data"
+
+            self._set_loading(True, message, 0, 0)
+            self._status_callback(message)
+
             if (
                 version_status.update_available
                 and version_status.live_version
@@ -163,6 +187,7 @@ class AppController:
             # Suppress progress callback so per-poll ensure_item_assets calls
             # don't flash the loading bar during normal game polling.
             self._static_data.set_progress_callback(None)
+            self._loading_context = ""
 
     async def _poll_lcu(self, result: PollResult) -> None:
         client = self._get_lcu_client()
@@ -241,13 +266,25 @@ class AppController:
         state.loading_message = message
         state.loading_current = current
         state.loading_total = total
+        # Also drive the status bar: the progress bar lives on the Match page,
+        # but the app opens on Music, so this is the only place a producer sees
+        # why startup is taking a while.
+        if active:
+            state.status = f"{message}… {current}/{total}" if total > 0 else message
+        elif message:
+            # Say it finished instead of leaving the last progress line up until
+            # the next poll rewrites the status bar.
+            state.status = message
         self._state_callback(self._apply_overrides(state))
 
     def _set_loading_progress(self, message: str, current: int, total: int) -> None:
         if not message and total <= 0:
             self._set_loading(False, "", 0, 0)
             return
-        self._set_loading(True, message, current, total)
+        label = message
+        if message and self._loading_context:
+            label = f"{self._loading_context} — {message}"
+        self._set_loading(True, label, current, total)
 
 
 async def optional_get(fetch: Callable[[], Any]) -> Any:
