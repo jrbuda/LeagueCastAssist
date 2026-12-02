@@ -176,7 +176,8 @@ other's screen, only the merged strokes.
   manual **Calibrate** (click the video's top-left and bottom-right corners) and **Auto** aspect fitting.
 - **Layers.** Each commentator owns one layer. The relay validates every message (stroke count, point
   count, coordinate range, widths) and enforces caps, so one hostile or buggy client cannot exhaust the
-  room. Disconnecting clears that commentator's layer.
+  room. A disconnect keeps the layer for a 90-second reconnect window and then removes the entry; a
+  deliberate **Stop drawing** removes it at once.
 - **Producer controls.** The app's Telestrator page lists layers with Hide/Clear/Remove and a global
   Clear all, and shows the two capture links. A browser control page exposes the same actions.
 - **OBS contract.** A single transparent Browser Source at `/overlay?room=<key>`; the page scales every

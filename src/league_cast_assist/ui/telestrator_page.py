@@ -568,6 +568,11 @@ class TelestratorPage(QWidget):
         clear = QPushButton("Clear")
         clear.clicked.connect(lambda: self._send("clear_one", caster=name))
         layout.addWidget(clear)
+
+        remove = QPushButton("Remove")
+        remove.setToolTip("Take this commentator off the list straight away")
+        remove.clicked.connect(lambda: self._send("remove", caster=name))
+        layout.addWidget(remove)
         return row
 
     def _refresh_links(self) -> None:
@@ -682,12 +687,18 @@ class TelestratorPage(QWidget):
         self._set_status(f"Drawing on “{title}”.", STATUS_OK)
 
     def _stop_drawing(self) -> None:
+        # Stopping deliberately means the layer should go now, not after the
+        # 90-second reconnect window -- otherwise producers end up staring at
+        # their own leftover caster rows.
+        own_name = self._publisher.assigned_name if self._publisher is not None else ""
         if self._publisher is not None:
             self._publisher.stop()
             self._publisher = None
         if self._overlay is not None:
             self._overlay.close()
             self._overlay = None
+        if own_name:
+            self._send("remove", caster=own_name)
         self._stop_draw_button.setEnabled(False)
 
     # ── settings handlers ──────────────────────────────────────────────────

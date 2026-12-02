@@ -129,3 +129,34 @@ def test_blank_display_name_is_left_to_the_relay(make_page) -> None:  # noqa: AN
 
     assert page._caster_edit.text() == ""
     assert settings.telestrator.caster_id == ""
+
+
+class _FakeLink:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict]] = []
+
+    def send(self, action: str, **properties) -> None:  # noqa: ANN003
+        self.sent.append((action, properties))
+
+    def stop(self) -> None:
+        pass
+
+
+class _FakePublisher:
+    assigned_name = "caster2"
+
+    def stop(self) -> None:
+        pass
+
+
+def test_stopping_drawing_removes_your_own_layer(make_page) -> None:  # noqa: ANN001
+    settings = AppSettings()
+    page = make_page(settings)
+    link = _FakeLink()
+    page._link = link  # type: ignore[assignment]
+    page._publisher = _FakePublisher()  # type: ignore[assignment]
+
+    page._stop_drawing()
+
+    assert ("remove", {"caster": "caster2"}) in link.sent
+    assert page._publisher is None

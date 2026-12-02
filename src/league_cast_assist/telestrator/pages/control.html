@@ -159,6 +159,7 @@ function render() {
             makeButton(layer.visible ? "Hide" : "Show", () =>
                 send("set_visible", { caster: name, visible: !layer.visible })),
             makeButton("Clear", () => send("clear_one", { caster: name }), true),
+            makeButton("Remove", () => send("remove", { caster: name })),
         );
 
         row.append(information, actions);

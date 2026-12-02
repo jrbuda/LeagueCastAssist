@@ -163,10 +163,12 @@ def test_disconnect_lingers_then_expires() -> None:
         assert hub.layers["caster1"]["strokes"]
         assert hub.expire_layers() is False
 
-        # ... and is wiped once the reconnect window has passed.
+        # ... and the whole row goes once the reconnect window has passed, so a
+        # producer never keeps staring at their own "offline, 0 strokes" ghost.
         time.sleep(0.08)
         assert hub.expire_layers() is True
-        assert hub.layers["caster1"]["strokes"] == []
+        assert "caster1" not in hub.layers
+        assert "caster1" not in hub.instances
 
     asyncio.run(scenario())
 
@@ -523,3 +525,35 @@ def test_health_does_not_leak_room_codes() -> None:
 
     assert "secret-room-code" not in body
     assert '"rooms": 1' in body
+
+
+def test_producer_can_remove_a_caster_immediately() -> None:
+    port = _free_port()
+    relay = RelayServer(port=port)
+    relay.start()
+    base = f"ws://127.0.0.1:{port}/ws"
+
+    async def scenario() -> None:
+        async with aiohttp.ClientSession() as session:
+            caster = await session.ws_connect(f"{base}?role=caster&id=alice&room=remove-test")
+            await caster.receive_json(timeout=5)
+            viewer = await session.ws_connect(f"{base}?role=viewer&room=remove-test")
+            await viewer.receive(timeout=5)
+
+            control = await session.ws_connect(f"{base}?role=control&room=remove-test")
+            await control.receive(timeout=5)
+            await control.send_str(
+                json.dumps({"type": "control", "action": "remove", "caster": "alice"})
+            )
+
+            snapshot = json.loads((await viewer.receive(timeout=5)).data)
+            assert "alice" not in snapshot["layers"]
+
+            await control.close()
+            await viewer.close()
+            await caster.close()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        relay.stop()

@@ -259,7 +259,12 @@ class TelestratorHub:
         return True
 
     def expire_layers(self) -> bool:
-        """Wipe layers whose commentator has been gone for the whole linger window."""
+        """Forget layers whose commentator has been gone for the whole linger window.
+
+        The row has to go, not just its strokes: a commentator who closed the
+        overlay used to leave an "offline, 0 strokes" entry in the producer's
+        list for the life of the room.
+        """
         now = time.monotonic()
         expired = []
 
@@ -269,11 +274,9 @@ class TelestratorHub:
                 expired.append(name)
 
         for name in expired:
-            layer = self.layers[name]
-            layer["strokes"] = []
-            layer["generation"] += 1
-            layer["expires_at"] = None
-            LOGGER.info("room %s: %s did not return, layer cleared", self.code, name)
+            self.layers.pop(name, None)
+            self.instances.pop(name, None)
+            LOGGER.info("room %s: %s did not return, layer removed", self.code, name)
 
         return bool(expired)
 

@@ -65,9 +65,11 @@ strokes are merged centrally, and one transparent browser page composites every 
   that makes it click-through so the commentator can still use the app underneath. **Ctrl+Alt+D** toggles
   drawing and click-through globally, so Interact mode can always be undone even while the game has focus.
 - **The producer** sees every commentator's layer in the app (or in the browser control page) with
-  per-layer **Hide**/**Clear** and a global **Clear all**. A commentator that drops off keeps its drawing
-  for 90 seconds so a Wi-Fi blip does not wipe it; if it does not come back, the layer clears itself. A
-  room with no drawing input for an hour is released, so pauses between matches do not lose it.
+  per-layer **Hide**/**Clear**/**Remove** and a global **Clear all**. A commentator that drops off keeps
+  its drawing for 90 seconds so a Wi-Fi blip does not wipe it; if it does not come back, the entry
+  removes itself. **Stop drawing** removes your own entry immediately, so a producer who is also drawing
+  never leaves a ghost row behind. A room with no drawing input for an hour is released, so pauses
+  between matches do not lose it.
 - **One code, one room.** Whoever hosts picks the room code (type `friday-night`, or press **New code**)
   and everyone else types the same one. Capitalisation is the only thing forgiven (`Friday-Night` is the
   same room); nothing else is rewritten, so a typo cannot land you somewhere you did not type. The relay
