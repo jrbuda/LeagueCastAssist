@@ -162,6 +162,41 @@ The main window has two tabs: `Match` and `Music`.
   library rows set to `disabled` (never deleted, so a bad manifest push is recoverable). Play history, sessions
   and votes live in `music.db` beside the app. Server code and deploy steps: `server/README.md`.
 
+### Shared drawing (telestrator)
+
+A third page hosts the cast's collaborative drawing room. Commentators draw locally; nobody sees each
+other's screen, only the merged strokes.
+
+- **Drawing surface.** A frameless, always-on-top, translucent overlay window attached to a chosen
+  application window by title (the Discord stream popout, or any other). It letterboxes to the stream
+  aspect ratio, projects every stroke into a fixed 1920x1080 canvas, and follows the target window's
+  position and focus. **Interact** makes the surface click-through so the commentator can keep using the
+  application underneath; draw mode captures the pointer.
+- **Tools.** Pen with three colours and three widths, whole-stroke eraser (drag to erase), undo (Ctrl+Z),
+  manual **Calibrate** (click the video's top-left and bottom-right corners) and **Auto** aspect fitting.
+- **Layers.** Each commentator owns one layer. The relay validates every message (stroke count, point
+  count, coordinate range, widths) and enforces caps, so one hostile or buggy client cannot exhaust the
+  room. Disconnecting clears that commentator's layer.
+- **Producer controls.** The app's Telestrator page lists layers with Hide/Clear/Remove and a global
+  Clear all, and shows the two capture links. A browser control page exposes the same actions.
+- **OBS contract.** A single transparent Browser Source at `/overlay?room=<key>`; the page scales every
+  layer to its own viewport, so 1080p and 720p captures both work.
+- **Rooms.** A room is a code two people type, not a server-side account: the relay keeps one hub per
+  code, folds capitalisation only (`Friday-Night` == `friday-night`, while `friday night` is refused
+  instead of being rewritten), and releases a room after an hour without drawing input. Every room is
+  isolated; the code plus an optional room password are the credentials.
+- **Identity.** A commentator types a display name (saved locally on that machine) or leaves it blank, in
+  which case the relay assigns the first free `casterN`. A name held by a different client instance is
+  refused (409) rather than taken over, so nobody can evict a commentator by reusing their name.
+- **Transport.** WebSocket JSON (`snapshot`, `hello`, `clear`, `state`, `control`, `error`), protocol
+  versioned in `hello`. One implementation runs both in-process (loopback, `Run relay on this machine`)
+  and as the hosted systemd service behind `lca.budaslounge.com/telestrator`; the app speaks to either
+  through the same client.
+- **Bounded by construction.** Rooms (64), commentators per room, viewers per room, connections per IP,
+  message rate, stroke/point counts and message size are all capped, so an anonymous public relay cannot
+  be turned into a memory or CPU amplifier. Cross-origin WebSocket handshakes are refused, which stops a
+  random web page from driving a loopback relay the producer is running.
+
 ### Debug Simulation
 
 A hidden debug workflow is available under `File > Debug` for validation and production hardening:
@@ -345,6 +380,14 @@ Objective source:
 - Never touch existing library rows: a sync can add tracks but cannot rewrite history or votes.
 - Stay inert while `catalog.base_url` is empty.
 
+### TelestratorRelay
+
+- Own one room's layers and peers: validate every stroke message, cap layers/listeners, fan snapshots out
+  to viewers, and clear a commentator's layer on disconnect.
+- Serve `/overlay`, `/control`, `/health` and `/ws`; run embedded (loopback, in-app) or standalone under
+  systemd behind Apache. Same module in both places.
+- Require a room key when configured, and never log it.
+
 ### GameActivityTracker
 
 - Convert polled `MatchState` snapshots into exactly one `GAME_STARTED` / `GAME_ENDED` transition.
@@ -445,6 +488,17 @@ Initial settings:
     "base_url": "",
     "manifest": "manifest.json",
     "auto_check": false
+  },
+  "telestrator": {
+    "caster_id": "caster1",
+    "relay_url": "wss://lca.budaslounge.com/telestrator/ws",
+    "room_key": "",
+    "port": 8765,
+    "public_url": "https://lca.budaslounge.com/telestrator",
+    "attach_title": "",
+    "top_inset": 40,
+    "stream_aspect": 1.7777777777777777,
+    "overlay_enabled": true
   }
 }
 ```

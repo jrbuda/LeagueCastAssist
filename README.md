@@ -51,6 +51,39 @@ music.db                            seeded on first run; holds songs, sessions, 
 - `Settings → Focus` controls the automatic page switching (show/raise per direction, grace period, and an
   optional "start music N seconds after a game ends").
 
+## Shared drawing
+
+The **Telestrator** page is the cast's shared drawing room: commentators draw over their own video, the
+strokes are merged centrally, and one transparent browser page composites every commentator for OBS.
+
+- **Two roles, two screens.** *I'm drawing* is a code box and one big **Start drawing** button; *I'm
+  producing* holds the OBS/control links and the commentator list. Everything a commentator should never
+  touch (display name, window list, relay host/port) is folded behind one **Advanced** toggle.
+- **Commentators** open the drawing overlay from the Telestrator page, pick the window to draw on (the
+  Discord stream popout), and draw with pen, three colours, three brush sizes, an eraser and undo. The
+  overlay follows that window, stays out of the way when it is not focused, and has an **Interact** mode
+  that makes it click-through so the commentator can still use the app underneath. **Ctrl+Alt+D** toggles
+  drawing and click-through globally, so Interact mode can always be undone even while the game has focus.
+- **The producer** sees every commentator's layer in the app (or in the browser control page) with
+  per-layer **Hide**/**Clear** and a global **Clear all**. A commentator that drops off keeps its drawing
+  for 90 seconds so a Wi-Fi blip does not wipe it; if it does not come back, the layer clears itself. A
+  room with no drawing input for an hour is released, so pauses between matches do not lose it.
+- **One code, one room.** Whoever hosts picks the room code (type `friday-night`, or press **New code**)
+  and everyone else types the same one. Capitalisation is the only thing forgiven (`Friday-Night` is the
+  same room); nothing else is rewritten, so a typo cannot land you somewhere you did not type. The relay
+  keeps every code a separate room, so two casts can share the server without seeing each other.
+- **Optional password.** Set one when you open the room and hand it out with the code; anyone without it
+  cannot join. The public `/health` endpoint reports counts only, never room codes or display names.
+- **Display name.** Type one and it is saved on that machine; leave it blank and the relay numbers you
+  (`caster1`, `caster2`, …). A name already in use is refused rather than taken over, so nobody can boot
+  a commentator off air by copying their name.
+- **OBS** adds one Browser Source pointing at `/overlay` with the room code. It is 1920x1080, transparent,
+  and needs no CSS or green screen.
+- **Local or hosted.** By default the app uses the hosted relay at
+  `wss://lca.budaslounge.com/telestrator/ws`; **Run relay on this machine** starts the same relay on
+  loopback for a same-machine or LAN cast.
+- Server code and operations: `server/telestrator/README.md`.
+
 ## Development
 
 Requirements:

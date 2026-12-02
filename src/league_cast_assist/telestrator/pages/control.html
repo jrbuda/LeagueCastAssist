@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Telestrator Controls</title>
+<style>
+    body {
+        margin: 0;
+        padding: 24px;
+        background: #17191f;
+        color: #eeeeee;
+        font-family: "Segoe UI", Arial, sans-serif;
+    }
+
+    h1 { font-size: 24px; margin-bottom: 8px; }
+    h2 { font-size: 16px; margin: 26px 0 12px; color: #9aa4b2; text-transform: uppercase; }
+
+    #status { color: #aaaaaa; margin-bottom: 24px; }
+
+    .caster {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        background: #282b34;
+        border-radius: 8px;
+        padding: 16px;
+        margin-bottom: 12px;
+    }
+
+    .caster-name { font-weight: bold; font-size: 17px; }
+    .details { font-size: 13px; color: #aaaaaa; margin-top: 5px; }
+    .actions { display: flex; gap: 8px; }
+
+    button {
+        padding: 9px 14px;
+        background: #414653;
+        border: none;
+        border-radius: 5px;
+        color: white;
+        cursor: pointer;
+    }
+
+    button:hover { background: #596171; }
+    .danger { background: #873838; }
+    .danger:hover { background: #a84444; }
+    .connected { color: #65d38d; }
+    .disconnected { color: #e6a45e; }
+    .empty { color: #8a93a3; font-size: 14px; }
+</style>
+</head>
+
+<body>
+
+<h1>Telestrator Controls</h1>
+<div id="status">Connecting...</div>
+<div id="room" class="details"></div>
+<p class="details">
+    Hide or clear what a commentator is drawing. This page cannot draw and does
+    not feed OBS — it is a remote for the producer's buttons.
+</p>
+
+<button class="danger" onclick="clearAll()">Clear All Drawings</button>
+
+<h2>Commentators</h2>
+<div id="casters"><div class="empty">Nobody is drawing yet.</div></div>
+
+<script>
+const room = new URLSearchParams(location.search).get("room") || "";
+const password = new URLSearchParams(location.search).get("password") || "";
+const base = location.pathname.replace(/\/[^/]*$/, "");
+const statusElement = document.getElementById("status");
+const castersElement = document.getElementById("casters");
+
+let socket = null;
+let layers = {};
+
+function connect() {
+    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const query = new URLSearchParams({ role: "control" });
+    if (room) query.set("room", room);
+    if (password) query.set("password", password);
+
+    socket = new WebSocket(`${protocol}//${location.host}${base}/ws?${query}`);
+
+    socket.onopen = () => {
+        statusElement.textContent = "Connected to server";
+        statusElement.className = "connected";
+    };
+
+    socket.onmessage = event => {
+        const data = JSON.parse(event.data);
+        if (data.type === "snapshot") {
+            layers = data.layers;
+            render();
+        }
+    };
+
+    socket.onclose = () => {
+        statusElement.textContent = "Disconnected. Reconnecting...";
+        statusElement.className = "disconnected";
+        setTimeout(connect, 1000);
+    };
+
+    socket.onerror = () => socket.close();
+}
+
+function send(action, properties = {}) {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: "control", action, ...properties }));
+}
+
+function clearAll() {
+    if (confirm("Clear all commentators' drawings?")) send("clear_all");
+}
+
+function makeButton(label, callback, danger = false) {
+    const button = document.createElement("button");
+    button.textContent = label;
+    button.onclick = callback;
+    if (danger) button.className = "danger";
+    return button;
+}
+
+function render() {
+    const names = Object.keys(layers).sort();
+
+    if (!names.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "Nobody is drawing yet.";
+        castersElement.replaceChildren(empty);
+        return;
+    }
+
+    castersElement.replaceChildren();
+
+    for (const name of names) {
+        const layer = layers[name];
+        const row = document.createElement("div");
+        row.className = "caster";
+
+        const information = document.createElement("div");
+        const title = document.createElement("div");
+        title.className = "caster-name";
+        title.textContent = name;
+
+        const details = document.createElement("div");
+        details.className = "details";
+        const connection = layer.connected ? "Connected" : "Disconnected";
+        details.textContent = `${connection} | ${layer.strokes.length} strokes`;
+
+        information.append(title, details);
+
+        const actions = document.createElement("div");
+        actions.className = "actions";
+        actions.append(
+            makeButton(layer.visible ? "Hide" : "Show", () =>
+                send("set_visible", { caster: name, visible: !layer.visible })),
+            makeButton("Clear", () => send("clear_one", { caster: name }), true),
+        );
+
+        row.append(information, actions);
+        castersElement.appendChild(row);
+    }
+}
+
+if (room) {
+    document.getElementById("room").textContent = `Room: ${room}`;
+    connect();
+} else {
+    statusElement.textContent =
+        "No room code in the URL — open this page with ?room=your-code";
+    statusElement.className = "disconnected";
+}
+</script>
+
+</body>
+</html>

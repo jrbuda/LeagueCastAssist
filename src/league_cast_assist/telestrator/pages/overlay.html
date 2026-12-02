@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Telestrator Overlay</title>
+<style>
+    html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: transparent !important;
+    }
+
+    canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        background: transparent;
+        pointer-events: none;
+    }
+
+    #status {
+        position: fixed;
+        left: 8px;
+        bottom: 8px;
+        font: 12px "Segoe UI", Arial, sans-serif;
+        color: #8a93a3;
+        background: rgba(16, 19, 25, .72);
+        padding: 4px 8px;
+        border-radius: 4px;
+        pointer-events: none;
+    }
+
+    /* Hidden by default so an OBS capture never shows connection state. */
+    body.debug #status { display: block; }
+    #status { display: none; }
+</style>
+</head>
+
+<body>
+<canvas id="drawing"></canvas>
+<div id="status">connecting…</div>
+
+<script>
+const canvas = document.getElementById("drawing");
+const ctx = canvas.getContext("2d");
+const statusElement = document.getElementById("status");
+
+// Works both at the root of the relay and behind Apache at /telestrator/.
+const room = new URLSearchParams(location.search).get("room") || "";
+const password = new URLSearchParams(location.search).get("password") || "";
+const base = location.pathname.replace(/\/[^/]*$/, "");
+const socketUrl = () => {
+    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const query = new URLSearchParams({ role: "viewer" });
+    if (room) query.set("room", room);
+    if (password) query.set("password", password);
+    return `${protocol}//${location.host}${base}/ws?${query}`;
+};
+
+let layers = {};
+let socket = null;
+let pending = false;
+
+function resizeCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(window.innerWidth * dpr);
+    canvas.height = Math.round(window.innerHeight * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    render();
+}
+
+function render() {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    const dpr = window.devicePixelRatio || 1;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    for (const layer of Object.values(layers)) {
+        if (!layer.visible || !Array.isArray(layer.strokes)) continue;
+
+        ctx.save();
+        ctx.scale(width / layer.width, height / layer.height);
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+
+        for (const stroke of layer.strokes) {
+            const points = stroke.points;
+            if (!points || points.length < 2) continue;
+
+            ctx.strokeStyle = stroke.colour;
+            ctx.fillStyle = stroke.colour;
+            ctx.lineWidth = stroke.width;
+
+            if (points.length === 2) {
+                ctx.beginPath();
+                ctx.arc(points[0], points[1], stroke.width / 2, 0, Math.PI * 2);
+                ctx.fill();
+                continue;
+            }
+
+            ctx.beginPath();
+            ctx.moveTo(points[0], points[1]);
+            for (let i = 2; i < points.length; i += 2) {
+                ctx.lineTo(points[i], points[i + 1]);
+            }
+            ctx.stroke();
+        }
+
+        ctx.restore();
+    }
+}
+
+function scheduleRender() {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => {
+        pending = false;
+        render();
+    });
+}
+
+function connect() {
+    socket = new WebSocket(socketUrl());
+
+    socket.onopen = () => {
+        statusElement.textContent = "connected";
+    };
+
+    socket.onmessage = event => {
+        const data = JSON.parse(event.data);
+        if (data.type === "snapshot") {
+            layers = data.layers;
+            scheduleRender();
+        }
+    };
+
+    socket.onclose = () => {
+        layers = {};
+        scheduleRender();
+        statusElement.textContent = "reconnecting…";
+        setTimeout(connect, 1000);
+    };
+
+    socket.onerror = () => socket.close();
+}
+
+window.addEventListener("resize", resizeCanvas);
+
+// `?debug=1` shows the connection pill; OBS never asks for it.
+if (new URLSearchParams(location.search).get("debug") === "1") {
+    document.body.classList.add("debug");
+}
+
+resizeCanvas();
+
+if (!room) {
+    // Without a code there is no room to join; say so instead of retrying forever.
+    document.body.classList.add("debug");
+    statusElement.textContent = "No room code in the URL — add ?room=your-code";
+} else {
+    connect();
+}
+</script>
+</body>
+</html>

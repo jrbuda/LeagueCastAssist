@@ -37,6 +37,7 @@ from league_cast_assist.ui.music_strip import MusicStrip
 from league_cast_assist.ui.now_playing_window import NowPlayingWindow
 from league_cast_assist.ui.onboarding import FirstLaunchDialog
 from league_cast_assist.ui.settings_dialog import SettingsDialog
+from league_cast_assist.ui.telestrator_page import TelestratorPage
 from league_cast_assist.ui.workers import (
     DataWorker,
     DebugDataWorker,
@@ -192,6 +193,8 @@ class MainWindow(QMainWindow):
         self._tabs = DetachableTabWidget()
         self._tabs.addTab(self._match_page, "Match")
         self._tabs.addTab(self._music_page, "Music")
+        self._telestrator_page = TelestratorPage(self._settings)
+        self._tabs.addTab(self._telestrator_page, "Telestrator")
         self._tabs.setCurrentIndex(0)
         self._tabs.currentChanged.connect(self._on_tab_changed)
         self._tabs.page_detached.connect(self._on_page_detached)
@@ -1078,6 +1081,7 @@ class MainWindow(QMainWindow):
         self._auto_start_timer.stop()
         self._activity_timer.stop()
         self._tabs.redock_all()
+        self._telestrator_page.shutdown()
         if self._overlay is not None:
             self._overlay.allow_close()
             self._overlay.close()

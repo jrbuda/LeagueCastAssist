@@ -1,0 +1,24 @@
+[Unit]
+Description=LeagueCastAssist telestrator relay (lca.budaslounge.com/telestrator)
+Documentation=file:/home/aihelper/telestrator/README.md
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=aihelper
+Group=aihelper
+WorkingDirectory=/home/aihelper/telestrator
+EnvironmentFile=/home/aihelper/telestrator/telestrator.env
+Environment=PYTHONPATH=/home/aihelper/telestrator/app
+ExecStart=/home/aihelper/telestrator/venv/bin/python -m league_cast_assist.telestrator.server
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+# The relay only ever listens on loopback; Apache is the public face.
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

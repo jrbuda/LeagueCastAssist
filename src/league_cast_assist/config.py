@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 APP_NAME = "LeagueCastAssist"
 APP_AUTHOR = "LeagueCastAssist"
@@ -76,6 +76,42 @@ class CatalogSettings(BaseModel):
     auto_check: bool = False
 
 
+class TelestratorSettings(BaseModel):
+    """Shared drawing room. An empty ``relay_url`` means "run the relay here".
+
+    ``room_code`` is chosen by whoever hosts the cast: the relay keeps one room
+    per code, so two people who type the same code meet in the same room.
+    """
+
+    # Empty means "let the relay name me caster1, caster2, ...".
+    caster_id: str = ""
+    # Blank -> the app hosts a loopback relay on ``port``. Set this to join the
+    # hosted relay instead (wss://lca.budaslounge.com/telestrator/ws).
+    relay_url: str = "wss://lca.budaslounge.com/telestrator/ws"
+    room_code: str = ""
+    # Optional: whoever opens the room sets it, everyone else must match.
+    room_password: str = ""
+    # Legacy single-room key, migrated into room_code on load.
+    room_key: str = ""
+    port: int = Field(default=8765, ge=1024, le=65535)
+    # Public address used to build the OBS/overlay links; empty means loopback.
+    public_url: str = "https://lca.budaslounge.com/telestrator"
+    # Window the drawing overlay attaches to (case-insensitive title substring).
+    attach_title: str = ""
+    # Extra gap at the top of the drawing surface. 0 covers the whole window,
+    # which is what the League client needs; Discord popouts add 40 automatically.
+    top_inset: int = Field(default=0, ge=0, le=400)
+    stream_aspect: float = Field(default=16 / 9, gt=0)
+    overlay_enabled: bool = True
+
+    @model_validator(mode="after")
+    def _migrate_room_key(self) -> TelestratorSettings:
+        if not self.room_code and self.room_key:
+            self.room_code = self.room_key
+        self.room_key = ""
+        return self
+
+
 class AppSettings(BaseModel):
     assets: AssetSettings = Field(default_factory=AssetSettings)
     polling: PollingSettings = Field(default_factory=PollingSettings)
@@ -84,6 +120,7 @@ class AppSettings(BaseModel):
     music: MusicSettings = Field(default_factory=MusicSettings)
     focus: FocusSettings = Field(default_factory=FocusSettings)
     catalog: CatalogSettings = Field(default_factory=CatalogSettings)
+    telestrator: TelestratorSettings = Field(default_factory=TelestratorSettings)
     first_launch_complete: bool = False
     last_seen_version: str = ""
     player_name_overrides: dict[str, str] = Field(default_factory=dict)
