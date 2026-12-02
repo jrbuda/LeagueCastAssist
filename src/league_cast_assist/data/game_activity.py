@@ -9,7 +9,7 @@ reconnects, spectator lag) can be unit tested.
 from __future__ import annotations
 
 from collections.abc import Callable
-from enum import Enum
+from enum import StrEnum
 from time import monotonic
 
 from league_cast_assist.models import MatchState
@@ -17,7 +17,7 @@ from league_cast_assist.models import MatchState
 IN_GAME_PHASES = frozenset({"InProgress", "GameStart", "Reconnect"})
 
 
-class ActivityEvent(str, Enum):
+class ActivityEvent(StrEnum):
     GAME_STARTED = "started"
     GAME_ENDED = "ended"
 

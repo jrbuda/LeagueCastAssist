@@ -29,7 +29,9 @@ Releases = "https://github.com/jrbuda/LeagueCastAssist/releases"
 [project.optional-dependencies]
 dev = [
   "pytest>=8.2,<9.0",
-  "ruff>=0.5,<1.0",
+  # Pinned to a minor: CI installs this range, and a newer ruff can add rules
+  # that fail a previously green tree (UP042 did exactly that on 0.17).
+  "ruff>=0.17,<0.18",
 ]
 packaging = [
   "pyinstaller>=6.8,<7.0",
