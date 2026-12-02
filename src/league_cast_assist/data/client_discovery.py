@@ -27,9 +27,27 @@ class ClientDiscovery:
         Path("C:/Program Files (x86)/Riot Games/League of Legends/lockfile"),
     )
 
+    def __init__(self) -> None:
+        # Finding the lockfile by scanning processes costs seconds on Windows
+        # (cwd/cmdline are WMI-backed). Once found, the path is stable for the
+        # life of the install -- so remember it and only rescan when it is gone.
+        self._resolved_lockfile: Path | None = None
+
     def find_lockfile(self) -> Path | None:
-        for path in self._candidate_lockfiles():
+        if self._resolved_lockfile is not None and self._resolved_lockfile.exists():
+            return self._resolved_lockfile
+
+        self._resolved_lockfile = None
+        # Try the known install paths first: a normal install never needs the
+        # process scan at all.
+        for path in self.DEFAULT_LOCKFILE_LOCATIONS:
             if path.exists():
+                self._resolved_lockfile = path
+                return path
+
+        for path in self._process_lockfile_candidates():
+            if path.exists():
+                self._resolved_lockfile = path
                 return path
         return None
 
@@ -64,34 +82,23 @@ class ClientDiscovery:
             protocol=protocol,
         )
 
-    def _candidate_lockfiles(self) -> list[Path]:
-        candidates = list(self.DEFAULT_LOCKFILE_LOCATIONS)
-        candidates.extend(self._process_lockfile_candidates())
-
-        unique_candidates: list[Path] = []
-        seen: set[str] = set()
-        for candidate in candidates:
-            key = str(candidate).lower()
-            if key in seen:
-                continue
-            unique_candidates.append(candidate)
-            seen.add(key)
-        return unique_candidates
-
     def _process_lockfile_candidates(self) -> list[Path]:
         candidates: list[Path] = []
 
-        for process in psutil.process_iter(["name", "cwd", "cmdline"]):
+        # Ask for the name only. Requesting cwd/cmdline up front makes psutil
+        # query every process on the machine, which is what made a poll take
+        # seconds; the expensive lookups now happen only for a League client.
+        for process in psutil.process_iter(["name"]):
             try:
                 process_name = process.info.get("name") or ""
                 if "leagueclient" not in process_name.lower():
                     continue
 
-                cwd = process.info.get("cwd")
+                cwd = process.cwd()
                 if cwd:
                     candidates.append(Path(cwd) / "lockfile")
 
-                for arg in process.info.get("cmdline") or []:
+                for arg in process.cmdline() or []:
                     if arg.startswith("--install-directory="):
                         install_dir = arg.split("=", 1)[1].strip('"')
                         candidates.append(Path(install_dir) / "lockfile")
