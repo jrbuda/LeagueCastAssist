@@ -1,31 +1,21 @@
 """500x200 OBS capture surface, ported from the standalone music player.
 
-The geometry and page timings are a contract with existing OBS scenes: keep the
-window a fixed 500x200 and keep the 15 s song page / 5 s vote page cycle.
+The fixed size and window title are a contract with existing OBS scenes. The
+old 15 s song / 5 s ``!upvote`` cycle is gone: the prompt used to appear in the
+capture itself, which is not something casters want on their stream.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QPropertyAnimation, Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import (
-    QGraphicsOpacityEffect,
-    QHBoxLayout,
-    QLabel,
-    QSlider,
-    QStackedWidget,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QVBoxLayout, QWidget
 
 from league_cast_assist.music.models import Song
 from league_cast_assist.music.paths import resolve_media
 
-SONG_PAGE_MS = 15_000
-VOTE_PAGE_MS = 5_000
-FADE_MS = 350
 ART_SIZE = 180
 
 
@@ -63,8 +53,6 @@ class NowPlayingWindow(QWidget):
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        self.pages = QStackedWidget()
-        outer.addWidget(self.pages)
 
         song_page = QWidget()
         song_page.setObjectName("songPage")
@@ -111,49 +99,16 @@ class NowPlayingWindow(QWidget):
         self.time.setAlignment(Qt.AlignmentFlag.AlignRight)
         details.addWidget(self.time)
         layout.addLayout(details, 1)
-        self.pages.addWidget(song_page)
-
-        vote_page = QWidget()
-        vote_page.setObjectName("votePage")
-        vote_layout = QVBoxLayout(vote_page)
-        vote_layout.setContentsMargins(20, 15, 20, 15)
-        vote_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        vote_heading = QLabel("WANT TO HEAR THIS SONG MORE?")
-        vote_heading.setObjectName("VoteHeading")
-        vote_heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        vote_layout.addWidget(vote_heading)
-        vote_command = QLabel("!upvote")
-        vote_command.setObjectName("VoteCommand")
-        vote_command.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        vote_layout.addWidget(vote_command)
-        vote_footer = QLabel("Type it in Twitch chat to boost this track")
-        vote_footer.setObjectName("VoteFooter")
-        vote_footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        vote_layout.addWidget(vote_footer)
-        self.pages.addWidget(vote_page)
-
-        self.page_timer = QTimer(self)
-        self.page_timer.setSingleShot(True)
-        self.page_timer.timeout.connect(self.begin_page_transition)
-        self.page_effect = QGraphicsOpacityEffect(self.pages)
-        self.pages.setGraphicsEffect(self.page_effect)
-        self.page_animation = QPropertyAnimation(self.page_effect, b"opacity", self)
-        self.page_animation.setDuration(FADE_MS)
-        self.page_animation.finished.connect(self.finish_page_transition)
-        self.transition_fading_out = False
-        self.vote_cycle_active = False
+        outer.addWidget(song_page)
 
         self.setStyleSheet(
             """
             QWidget#nowPlaying { background: #111827; color: #eef2ff; }
-            QWidget#songPage, QWidget#votePage { background: #111827; }
+            QWidget#songPage { background: #111827; }
             QLabel { color: #d4d9ee; font-size: 12px; }
             QLabel#NowPlayingTag { color: #a78bfa; font-size: 10px; font-weight: 700; }
             QLabel#TrackTitle { font-weight: bold; font-size: 16px; color: white; }
             QLabel#TrackArtist { color: #cbd5e1; }
-            QLabel#VoteHeading { color: #e9d5ff; font-size: 17px; font-weight: bold; }
-            QLabel#VoteCommand { color: #fbbf24; font-size: 52px; font-weight: bold; }
-            QLabel#VoteFooter { color: #cbd5e1; font-size: 13px; }
             QSlider::groove:horizontal { background: #374151; height: 5px; }
             QSlider::sub-page:horizontal { background: #a78bfa; }
             QSlider::handle:horizontal { width: 0px; }
@@ -165,9 +120,6 @@ class NowPlayingWindow(QWidget):
     def show_song(self, song: Song) -> None:
         self.title.setText(song.title)
         self.artist.setText(song.artist)
-        self.reset_vote_cycle()
-        self.vote_cycle_active = True
-        self.page_timer.start(SONG_PAGE_MS)
 
         pixmap = QPixmap()
         path = resolve_media(self._media_root, song.artwork_path)
@@ -192,43 +144,11 @@ class NowPlayingWindow(QWidget):
         self.time.setText(f"{clock(position)} / {clock(duration)}")
 
     def clear_song(self) -> None:
-        self.reset_vote_cycle()
         self.title.setText("Waiting for music")
         self.artist.clear()
         self.art.setPixmap(QPixmap())
         self.art.setText("No artwork")
         self.update_progress(0, 0)
-
-    def reset_vote_cycle(self) -> None:
-        self.vote_cycle_active = False
-        self.page_timer.stop()
-        self.page_animation.stop()
-        self.transition_fading_out = False
-        self.page_effect.setOpacity(1.0)
-        self.pages.setCurrentIndex(0)
-
-    def begin_page_transition(self) -> None:
-        if not self.vote_cycle_active:
-            return
-        self.transition_fading_out = True
-        self.page_animation.stop()
-        self.page_animation.setStartValue(1.0)
-        self.page_animation.setEndValue(0.0)
-        self.page_animation.start()
-
-    def finish_page_transition(self) -> None:
-        if not self.vote_cycle_active:
-            return
-        if self.transition_fading_out:
-            self.transition_fading_out = False
-            self.pages.setCurrentIndex(1 - self.pages.currentIndex())
-            self.page_animation.setStartValue(0.0)
-            self.page_animation.setEndValue(1.0)
-            self.page_animation.start()
-        else:
-            self.page_timer.start(
-                VOTE_PAGE_MS if self.pages.currentIndex() == 1 else SONG_PAGE_MS
-            )
 
     # ── lifecycle ──────────────────────────────────────────────────────────
     def allow_close(self) -> None:
@@ -242,4 +162,3 @@ class NowPlayingWindow(QWidget):
         # Alt+F4 or a window-manager close: keep the OBS capture target alive.
         event.ignore()
         self.show()
-

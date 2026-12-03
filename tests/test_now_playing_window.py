@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QLabel, QWidget
 
 from league_cast_assist.ui.now_playing_window import NowPlayingWindow
 
@@ -50,6 +51,18 @@ def test_idle_state_is_rendered_before_any_track(tmp_path: Path) -> None:
         overlay.clear_song()
         assert overlay.title.text() == "Waiting for music"
         assert overlay.time.text() == "0:00 / 0:00"
+    finally:
+        overlay.allow_close()
+        overlay.close()
+
+
+def test_the_upvote_page_is_gone(tmp_path: Path) -> None:
+    """The !upvote prompt used to fade in over the capture; it must not come back."""
+    overlay = NowPlayingWindow(tmp_path)
+    try:
+        assert overlay.findChild(QWidget, "votePage") is None
+        texts = [label.text().casefold() for label in overlay.findChildren(QLabel)]
+        assert not any("upvote" in text for text in texts)
     finally:
         overlay.allow_close()
         overlay.close()
