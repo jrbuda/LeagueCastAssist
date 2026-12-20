@@ -283,9 +283,11 @@ def install_update_after_exit(download_path: Path) -> None:
             "Rebuild the app with build.ps1 to bundle updater.exe."
         )
 
-    creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
-        subprocess, "DETACHED_PROCESS", 0
-    )
+    # Launch the updater as an ordinary child process. The updater is a
+    # windowed executable that waits for this process to exit, so it does not
+    # need DETACHED_PROCESS/CREATE_NEW_PROCESS_GROUP. Those flags hide the
+    # relationship between the app and its updater and match the process
+    # behavior antivirus heuristics treat as dropper-like.
     subprocess.Popen(  # noqa: S603
         [
             str(updater),
@@ -301,7 +303,6 @@ def install_update_after_exit(download_path: Path) -> None:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         close_fds=True,
-        creationflags=creationflags,
     )
 
 

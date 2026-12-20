@@ -134,9 +134,9 @@ def _install(source: Path, target: Path, pid: int) -> None:
     # ── 5. Relaunch updated app ───────────────────────────────────────────
     _log(f"Launching: {target}")
     try:
-        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
-            subprocess, "DETACHED_PROCESS", 0
-        )
+        # Start the app normally: the updater exits immediately afterwards, so
+        # detached/new-process-group flags add nothing except behavior that
+        # looks like process hiding to security tools.
         subprocess.Popen(  # noqa: S603
             [str(target)],
             cwd=str(target.parent),
@@ -144,7 +144,6 @@ def _install(source: Path, target: Path, pid: int) -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             close_fds=True,
-            creationflags=creationflags,
         )
         _log("Relaunch succeeded.")
     except OSError as exc:
