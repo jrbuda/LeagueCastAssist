@@ -36,6 +36,7 @@ from league_cast_assist.ui.music_page import MusicPage
 from league_cast_assist.ui.music_strip import MusicStrip
 from league_cast_assist.ui.now_playing_window import NowPlayingWindow
 from league_cast_assist.ui.onboarding import FirstLaunchDialog
+from league_cast_assist.ui.roles import RoleDialog, shows_match, shows_music
 from league_cast_assist.ui.settings_dialog import SettingsDialog
 from league_cast_assist.ui.telestrator_page import TelestratorPage
 from league_cast_assist.ui.workers import (
@@ -114,7 +115,9 @@ class MainWindow(QMainWindow):
         _was_first_launch_complete = self._settings.first_launch_complete
         if show_onboarding:
             self._show_first_launch_if_needed()
+            self._ask_role_if_needed()
         self._build_ui()
+        self._apply_role()
         self._build_menu()
         self._build_shortcuts()
         self.menuBar().hide()
@@ -140,7 +143,11 @@ class MainWindow(QMainWindow):
         self._media_thread: QThread | None = None
         self._media_worker = None
         self._media_sync_pending = False
-        if self._settings.catalog.sync_on_launch and self._settings.catalog.base_url.strip():
+        if (
+            self._settings.catalog.sync_on_launch
+            and self._settings.catalog.base_url.strip()
+            and self._music_enabled()
+        ):
             QTimer.singleShot(LAUNCH_SYNC_DELAY_MS, self._start_launch_sync)
 
         self._auto_start_timer = QTimer(self)
@@ -149,8 +156,10 @@ class MainWindow(QMainWindow):
 
         # Land on the page the user will want while no game state is known yet;
         # a detected game flips to the match page on the first poll.
-        if self._settings.focus.show_music_when_idle and not self._tabs.is_detached(
-            self._music_page
+        if (
+            self._music_enabled()
+            and self._settings.focus.show_music_when_idle
+            and not self._tabs.is_detached(self._music_page)
         ):
             self._tabs.setCurrentWidget(self._music_page)
         self._initial_focus_done = True
@@ -240,7 +249,7 @@ class MainWindow(QMainWindow):
         self._playback.state_changed.connect(self._on_music_state)
 
         # Restore a previously detached music page.
-        if self._settings.music.detached:
+        if self._settings.music.detached and shows_music(self._settings.ui.role):
             geometry = clamp_geometry(self._settings.music.detached_geometry)
             QTimer.singleShot(0, lambda: self._restore_detached_music(geometry))
 
@@ -318,6 +327,38 @@ class MainWindow(QMainWindow):
         if dialog.exec():
             self._settings = dialog.settings
             save_settings(self._settings)
+
+    def _ask_role_if_needed(self) -> None:
+        if self._settings.ui.role is not None:
+            return
+        dialog = RoleDialog(None, self)
+        dialog.exec()
+        self._settings.ui.role = dialog.role()
+        save_settings(self._settings)
+
+    # ── roles ──────────────────────────────────────────────────────────────
+    def _music_enabled(self) -> bool:
+        return shows_music(self._settings.ui.role)
+
+    def _match_enabled(self) -> bool:
+        return shows_match(self._settings.ui.role)
+
+    def _apply_role(self) -> None:
+        """Show only the tabs this user's role needs."""
+        wanted = {
+            self._match_page: self._match_enabled(),
+            self._music_page: self._music_enabled(),
+        }
+        for page, visible in wanted.items():
+            if not visible and self._tabs.is_detached(page):
+                self._tabs.redock(page)
+            self._tabs.setTabVisible(self._tabs.indexOf(page), visible)
+        if not self._tabs.isTabVisible(self._tabs.currentIndex()):
+            self._tabs.setCurrentWidget(self._telestrator_page)
+        self._telestrator_page.set_role(self._settings.ui.role)
+        self._refresh_button.setVisible(self._match_enabled())
+        self._sync_overlay()
+        self._sync_strip()
 
     # ── workers ────────────────────────────────────────────────────────────
     def _start_worker(self) -> None:
@@ -486,6 +527,8 @@ class MainWindow(QMainWindow):
         self._media_worker = None
 
     def _focus_music(self, raise_window: bool) -> None:
+        if not self._music_enabled():
+            return
         if self._settings.focus.show_music_when_idle and not self._tabs.is_detached(
             self._music_page
         ):
@@ -500,6 +543,8 @@ class MainWindow(QMainWindow):
         self._sync_strip()
 
     def _focus_match(self, raise_window: bool) -> None:
+        if not self._match_enabled():
+            return
         if self._settings.focus.show_match_in_game:
             if self._tabs.is_detached(self._match_page):
                 self._tabs.redock(self._match_page)
@@ -544,7 +589,7 @@ class MainWindow(QMainWindow):
 
     # ── auto start ─────────────────────────────────────────────────────────
     def _maybe_schedule_auto_start(self) -> None:
-        if not self._settings.music.auto_start_on_game_end:
+        if not self._settings.music.auto_start_on_game_end or not self._music_enabled():
             return
         delay = int(self._settings.music.auto_start_delay_seconds)
         if delay <= 0:
@@ -591,7 +636,7 @@ class MainWindow(QMainWindow):
         self._sync_strip()
 
     def _sync_strip(self) -> None:
-        enabled = self._settings.music.in_match_strip
+        enabled = self._settings.music.in_match_strip and self._music_enabled()
         active = (
             self._playback.state in {"playing", "paused", "fading"}
             and self._music_page.current_song is not None
@@ -604,6 +649,14 @@ class MainWindow(QMainWindow):
 
     def _sync_overlay(self) -> bool:
         """Create/destroy the OBS surface. False means the change was cancelled."""
+        if not self._music_enabled():
+            # Hidden by role, not turned off: close quietly and keep the setting.
+            if self._overlay is not None:
+                self._overlay.allow_close()
+                self._overlay.close()
+                self._overlay.deleteLater()
+                self._overlay = None
+            return True
         wanted = self._settings.music.overlay_enabled
         if wanted and self._overlay is None:
             self._overlay = NowPlayingWindow(self._media_root)
@@ -681,11 +734,15 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Music page docked")
 
     def _show_match_tab(self) -> None:
+        if not self._match_enabled():
+            return
         if self._tabs.is_detached(self._match_page):
             self._tabs.redock(self._match_page)
         self._tabs.setCurrentWidget(self._match_page)
 
     def _show_music_tab(self) -> None:
+        if not self._music_enabled():
+            return
         window = self._tabs.detached_window(self._music_page)
         if window is not None:
             self._raise_window(window)
@@ -700,6 +757,7 @@ class MainWindow(QMainWindow):
 
         self._settings = dialog.settings
         save_settings(self._settings)
+        self._telestrator_page.apply_settings(self._settings)
         self._match_page.set_hover_to_describe(self._settings.ui.hover_to_describe)
         self._apply_media_root()
         self._music_page.apply_settings()
@@ -715,6 +773,7 @@ class MainWindow(QMainWindow):
             self._overlay_action.blockSignals(False)
             save_settings(self._settings)
         self._music_page.refresh_all()
+        self._apply_role()
         self._sync_strip()
         self._restart_worker()
         if dialog.sync_requested:

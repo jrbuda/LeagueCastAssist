@@ -273,8 +273,10 @@ class TelestratorPage(QWidget):
 
     def _build_roles(self) -> QWidget:
         self._roles = QTabWidget()
-        self._roles.addTab(self._build_caster_tab(), "I'm drawing")
-        self._roles.addTab(self._build_producer_tab(), "I'm producing")
+        self._drawing_tab = self._build_caster_tab()
+        self._producing_tab = self._build_producer_tab()
+        self._roles.addTab(self._drawing_tab, "I'm drawing")
+        self._roles.addTab(self._producing_tab, "I'm producing")
         self._messages_tab = self._build_messages_tab()
         self._roles.addTab(self._messages_tab, "Messages")
         self._roles.currentChanged.connect(self._on_role_tab_changed)
@@ -1022,6 +1024,19 @@ class TelestratorPage(QWidget):
         if self._comms_window is not None:
             self._comms_window.force_close()
             self._comms_window = None
+
+    def set_role(self, role: str | None) -> None:
+        """Casters see only drawing, producers only producing; both see both."""
+        # Qt moves off a hidden current tab on its own (often to Messages), so
+        # decide from what was showing before anything is hidden.
+        was_hidden_role_tab = self._roles.currentWidget() is (
+            self._drawing_tab if role == "producer" else self._producing_tab
+        ) and role in ("caster", "producer")
+        self._roles.setTabVisible(self._roles.indexOf(self._drawing_tab), role != "producer")
+        self._roles.setTabVisible(self._roles.indexOf(self._producing_tab), role != "caster")
+        if was_hidden_role_tab or not self._roles.isTabVisible(self._roles.currentIndex()):
+            target = self._producing_tab if role == "producer" else self._drawing_tab
+            self._roles.setCurrentWidget(target)
 
     def apply_settings(self, settings: AppSettings) -> None:
         """Adopt a settings object replaced by the Settings dialog.

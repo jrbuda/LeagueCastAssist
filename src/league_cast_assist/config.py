@@ -28,6 +28,8 @@ class PollingSettings(BaseModel):
 class UiSettings(BaseModel):
     theme: Literal["dark"] = "dark"
     hover_to_describe: bool = False
+    # Who uses this install: picks which tabs show. None until asked.
+    role: Literal["caster", "producer", "both"] | None = None
 
 
 class UpdateSettings(BaseModel):

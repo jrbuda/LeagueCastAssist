@@ -34,6 +34,7 @@ from league_cast_assist.ui.comms import (
     POPUP_CORNERS,
 )
 from league_cast_assist.ui.media_download_dialog import MediaDownloadDialog
+from league_cast_assist.ui.roles import RoleButtons
 from league_cast_assist.ui.workers import (
     StaticDataDownloadWorker,
     start_static_data_download_worker,
@@ -109,6 +110,12 @@ class SettingsDialog(QDialog):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setSpacing(8)
+
+        role_box = QGroupBox("I am a…")
+        role_layout = QVBoxLayout(role_box)
+        self._role_buttons = RoleButtons(self.settings.ui.role, role_box)
+        role_layout.addWidget(self._role_buttons)
+        layout.addWidget(role_box)
 
         self._hover_to_describe = QCheckBox("Show ability/item details on hover")
         self._hover_to_describe.setChecked(self.settings.ui.hover_to_describe)
@@ -616,6 +623,7 @@ class SettingsDialog(QDialog):
     def _accept_settings_without_closing(self) -> None:
         self.settings.assets.mode = "local" if self._local_assets.isChecked() else "remote"
         self.settings.ui.hover_to_describe = self._hover_to_describe.isChecked()
+        self.settings.ui.role = self._role_buttons.role()
 
         self.settings.team_name_overrides = {}
         if self._blue_team.text().strip():
