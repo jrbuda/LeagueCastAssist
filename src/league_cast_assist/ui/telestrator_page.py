@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import logging
 import secrets
+import time
 from collections import deque
 from urllib.parse import quote
 
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import QRect, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -38,6 +40,13 @@ from league_cast_assist.telestrator.protocol import (
     MAX_PASSWORD_LENGTH,
     MAX_ROOM_CODE,
     normalise_room,
+)
+from league_cast_assist.ui.comms import (
+    DISPLAY_MODE_HELP,
+    DISPLAY_MODES,
+    CommsPanel,
+    CommsWindow,
+    MessagePopup,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -191,10 +200,17 @@ class TelestratorPage(QWidget):
         self._publisher = None
         self._layers: dict[str, dict] = {}
         self._joined = False
+        self._messages: list[dict] = []
+        self._message_ids: set[object] = set()
+        self._peers: list[dict] = []
+        self._unread = 0
+        self._self_name = ""
+        self._comms_window: CommsWindow | None = None
+        self._popup: MessagePopup | None = None
 
         # Worker-thread callbacks land in this queue; a UI-thread timer drains
         # it. Nothing touches a Qt object off-thread.
-        self._events: deque[tuple[str, object]] = deque(maxlen=200)
+        self._events: deque[tuple[str, object]] = deque(maxlen=1000)
         self._poll = QTimer(self)
         self._poll.setInterval(50)
         self._poll.timeout.connect(self._drain_events)
@@ -259,6 +275,9 @@ class TelestratorPage(QWidget):
         self._roles = QTabWidget()
         self._roles.addTab(self._build_caster_tab(), "I'm drawing")
         self._roles.addTab(self._build_producer_tab(), "I'm producing")
+        self._messages_tab = self._build_messages_tab()
+        self._roles.addTab(self._messages_tab, "Messages")
+        self._roles.currentChanged.connect(self._on_role_tab_changed)
         return self._roles
 
     def _build_caster_tab(self) -> QWidget:
@@ -342,6 +361,54 @@ class TelestratorPage(QWidget):
         layout.addWidget(area, 1)
 
         self._build_producer_advanced(layout)
+        return page
+
+    def _build_messages_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(8)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(QLabel("When a message arrives"))
+        self._display_combo = QComboBox()
+        for value, label in DISPLAY_MODES:
+            self._display_combo.addItem(label, value)
+        index = self._display_combo.findData(
+            self._settings.telestrator.message_display
+        )
+        self._display_combo.setCurrentIndex(index if index >= 0 else 0)
+        self._display_combo.setToolTip(
+            "Each person chooses this on their own machine. Flip it here to "
+            "compare the producer experience without opening Settings."
+        )
+        self._display_combo.currentIndexChanged.connect(self._on_display_mode_changed)
+        top.addWidget(self._display_combo, 1)
+
+        preview = QPushButton("Preview")
+        preview.setToolTip("Show a sample message using the selected style")
+        preview.clicked.connect(self._preview_message)
+        top.addWidget(preview)
+
+        self._popout_button = QPushButton("Pop out")
+        self._popout_button.setToolTip("Open the conversation in its own always-on-top window")
+        self._popout_button.clicked.connect(
+            lambda: self._open_comms_window(activate=True)
+        )
+        top.addWidget(self._popout_button)
+        layout.addLayout(top)
+
+        self._display_help = _muted(
+            DISPLAY_MODE_HELP.get(
+                self._settings.telestrator.message_display, DISPLAY_MODE_HELP["corner"]
+            )
+        )
+        layout.addWidget(self._display_help)
+
+        self._comms_panel = CommsPanel()
+        self._comms_panel.send_requested.connect(self._send_message)
+        layout.addWidget(self._comms_panel, 1)
         return page
 
     def _build_producer_advanced(self, layout: QVBoxLayout) -> None:
@@ -460,6 +527,7 @@ class TelestratorPage(QWidget):
         settings.room_code = code
         settings.room_password = self._password_edit.text()
         save_settings(self._settings)
+        self._clear_messages()
         self._refresh_links()
 
         self._connect()
@@ -472,9 +540,26 @@ class TelestratorPage(QWidget):
         self._disconnect()
         self._joined = False
         self._layers = {}
+        self._clear_messages()
+        self._peers = []
+        self._self_name = ""
         self._render_casters()
+        self._sync_message_state()
+        if self._popup is not None:
+            self._popup.hide()
+        if self._comms_window is not None:
+            self._comms_window.hide()
         self._set_status("Not joined.", STATUS_IDLE)
         self._update_buttons()
+
+    def _clear_messages(self) -> None:
+        self._messages.clear()
+        self._message_ids.clear()
+        self._unread = 0
+        self._comms_panel.clear()
+        if self._comms_window is not None:
+            self._comms_window.panel.clear()
+        self._update_unread()
 
     def _connect(self) -> None:
         code = normalise_room(self._settings.telestrator.room_code)
@@ -482,14 +567,25 @@ class TelestratorPage(QWidget):
             return
 
         self._disconnect()
+        display_name = (
+            self._caster_edit.text().strip()
+            or self._settings.telestrator.producer_name.strip()
+        )
         self._link = ControlLink(
             self._ws_url(),
             room=code,
             password=self._settings.telestrator.room_password,
+            display_name=display_name,
             on_snapshot=lambda snapshot: self._events.append(("snapshot", snapshot)),
             on_status=lambda connected: self._events.append(("status", connected)),
+            on_event=lambda event: self._events.append(
+                (str(event.get("type") or "event"), event)
+            ),
         )
         self._link.start()
+        self._comms_panel.set_connected(False)
+        if self._comms_window is not None:
+            self._comms_window.panel.set_connected(False)
         self._set_status("Connecting…", STATUS_WARN)
         self._refresh_links()
 
@@ -504,15 +600,29 @@ class TelestratorPage(QWidget):
             kind, payload = self._events.popleft()
             if kind == "snapshot":
                 self._apply_snapshot(payload)
-            else:
+            elif kind == "status":
                 self._apply_status(bool(payload))
+            elif kind == "chat":
+                self._incoming_message(payload)
+            elif kind == "chat_history":
+                self._apply_history(payload)
+            elif kind == "presence":
+                self._apply_presence(payload)
+            elif kind == "error":
+                detail = payload.get("detail") if isinstance(payload, dict) else ""
+                if detail:
+                    self._set_status(str(detail), STATUS_WARN)
 
     def _apply_status(self, connected: bool) -> None:
         if connected:
             self._joined = True
+            if self._link is not None and self._link.assigned_name:
+                self._self_name = self._link.assigned_name
+            self._sync_message_state()
             self._update_buttons()
             self._set_status(f"Connected to {self._settings.telestrator.room_code}.", STATUS_OK)
         elif self._joined:
+            self._sync_message_state()
             self._set_status("Reconnecting…", STATUS_WARN)
 
     def _apply_snapshot(self, snapshot: dict) -> None:
@@ -521,6 +631,159 @@ class TelestratorPage(QWidget):
             return
         self._layers = layers
         self._render_casters()
+
+    # ── room messages ──────────────────────────────────────────────────────
+    def _apply_history(self, event: dict) -> None:
+        messages = event.get("messages")
+        if not isinstance(messages, list):
+            return
+        for message in messages:
+            if self._record_message(message) and self._comms_window is not None:
+                self._comms_window.panel.add_message(message)
+
+    def _apply_presence(self, event: dict) -> None:
+        peers = event.get("peers")
+        if not isinstance(peers, list):
+            return
+        self._peers = [
+            peer
+            for peer in peers
+            if isinstance(peer, dict) and isinstance(peer.get("name"), str)
+        ]
+        self._sync_message_state()
+
+    def _incoming_message(self, message: dict) -> None:
+        if not self._record_message(message):
+            return
+        if self._comms_window is not None:
+            self._comms_window.panel.add_message(message)
+
+        me = self._self_name
+        if not me and self._link is not None:
+            me = self._link.assigned_name
+        if me and message.get("sender") == me:
+            return
+
+        self._unread += 1
+        self._update_unread()
+        self._display_message(message)
+
+    def _record_message(self, message: dict) -> bool:
+        if not isinstance(message, dict):
+            return False
+        text = message.get("text")
+        sender = message.get("sender")
+        if not isinstance(text, str) or not isinstance(sender, str):
+            return False
+
+        message_id = message.get("id")
+        if message_id is not None:
+            if message_id in self._message_ids:
+                return False
+            self._message_ids.add(message_id)
+        self._messages.append(message)
+        del self._messages[:-250]
+        self._comms_panel.add_message(message)
+        return True
+
+    def _display_message(self, message: dict, *, force: bool = False) -> None:
+        # While the drawing overlay is up it owns the on-screen notification:
+        # showing the same message from the page too would double it.
+        if self._overlay is not None and not force:
+            return
+
+        mode = self._settings.telestrator.message_display
+        if mode in ("corner", "both"):
+            self._show_popup(message)
+        if mode in ("window", "both"):
+            self._open_comms_window(activate=False)
+
+    def _show_popup(self, message: dict) -> None:
+        if self._popup is None:
+            self._popup = MessagePopup(self)
+            self._popup.activated.connect(self._open_comms_window)
+
+        settings = self._settings.telestrator
+        self._popup.push(
+            message,
+            target=self._popup_target(),
+            corner=settings.message_popup_corner,
+            seconds=settings.message_popup_seconds,
+            capture_hidden=settings.message_hide_from_capture,
+        )
+
+    def _popup_target(self) -> QRect:
+        window = self.window()
+        if window is not None and window.isVisible() and not window.isMinimized():
+            return window.frameGeometry()
+        screen = QGuiApplication.primaryScreen()
+        return screen.availableGeometry() if screen is not None else QRect(0, 0, 1280, 720)
+
+    def _open_comms_window(self, activate: bool = True) -> None:
+        if self._comms_window is None:
+            self._comms_window = CommsWindow(self)
+            self._comms_window.panel.send_requested.connect(self._send_message)
+            self._comms_window.panel.add_history(self._messages)
+        self._comms_window.set_capture_hidden(
+            self._settings.telestrator.message_hide_from_capture
+        )
+        self._sync_message_state()
+        self._comms_window.open(activate=activate)
+
+    def _send_message(self, text: str, recipient: str) -> None:
+        if self._link is not None and self._link.send_chat(text, recipient):
+            self._set_status("Message sent.", STATUS_OK)
+            return
+        self._set_status("Not connected — join the room before sending.", STATUS_WARN)
+
+    def _on_display_mode_changed(self) -> None:
+        value = str(self._display_combo.currentData() or "corner")
+        self._settings.telestrator.message_display = value  # type: ignore[assignment]
+        save_settings(self._settings)
+        self._display_help.setText(DISPLAY_MODE_HELP.get(value, ""))
+        if self._overlay is not None:
+            self._overlay.apply_message_settings(self._settings)
+
+    def _preview_message(self) -> None:
+        sample = {
+            "id": f"preview-{id(self)}",
+            "sender": self._self_name or "Producer",
+            "role": "producer",
+            "text": (
+                "This is how a room message will look. You can reply from the "
+                "Messages tab, the pop-out window, or the overlay."
+            ),
+            "to": "",
+            "at": time.time(),
+        }
+        if self._settings.telestrator.message_display == "panel":
+            self._roles.setCurrentWidget(self._messages_tab)
+            self._set_status("Messages appear in this tab and the overlay panel.", STATUS_OK)
+        else:
+            self._display_message(sample, force=True)
+
+    def _sync_message_state(self) -> None:
+        connected = bool(self._link is not None and self._link.connected)
+        name = self._self_name
+        if not name and self._link is not None:
+            name = self._link.assigned_name
+        self._comms_panel.set_connected(connected, name)
+        self._comms_panel.set_peers(self._peers)
+        if self._comms_window is not None:
+            self._comms_window.panel.set_connected(connected, name)
+            self._comms_window.panel.set_peers(self._peers)
+
+    def _on_role_tab_changed(self, index: int) -> None:
+        if index == self._roles.indexOf(self._messages_tab):
+            self._unread = 0
+            self._update_unread()
+
+    def _update_unread(self) -> None:
+        index = self._roles.indexOf(self._messages_tab)
+        if index < 0:
+            return
+        label = "Messages" if not self._unread else f"Messages ({self._unread})"
+        self._roles.setTabText(index, label)
 
     def _set_status(self, text: str, style: str) -> None:
         self._status_label.setText(text)
@@ -671,6 +934,7 @@ class TelestratorPage(QWidget):
             top_inset=inset,
             stream_aspect=settings.stream_aspect,
             target_handle=handle,
+            settings=self._settings,
         )
         try:
             self._overlay.start()
@@ -743,9 +1007,55 @@ class TelestratorPage(QWidget):
     def _on_caster_changed(self) -> None:
         self._settings.telestrator.caster_id = self._caster_edit.text().strip()
         save_settings(self._settings)
+        if self._joined:
+            # The room link's display name is also the chat identity.
+            self._connect()
 
     def shutdown(self) -> None:
         """Stop every background worker (called when the app closes)."""
         self._poll.stop()
         self._stop_drawing()
         self._disconnect()
+        if self._popup is not None:
+            self._popup.close()
+            self._popup = None
+        if self._comms_window is not None:
+            self._comms_window.force_close()
+            self._comms_window = None
+
+    def apply_settings(self, settings: AppSettings) -> None:
+        """Adopt a settings object replaced by the Settings dialog.
+
+        The main window deep-copies settings while the dialog is open, so the
+        page has to be handed the new object or it would keep using stale
+        notification choices.
+        """
+        previous_name = (
+            self._caster_edit.text().strip()
+            or self._settings.telestrator.producer_name.strip()
+        )
+        self._settings = settings
+        index = self._display_combo.findData(settings.telestrator.message_display)
+        self._display_combo.blockSignals(True)
+        self._display_combo.setCurrentIndex(index if index >= 0 else 0)
+        self._display_combo.blockSignals(False)
+        self._display_help.setText(
+            DISPLAY_MODE_HELP.get(settings.telestrator.message_display, "")
+        )
+        if self._comms_window is not None:
+            self._comms_window.set_capture_hidden(
+                settings.telestrator.message_hide_from_capture
+            )
+        if self._popup is not None:
+            self._popup.set_capture_hidden(
+                settings.telestrator.message_hide_from_capture
+            )
+        if self._overlay is not None:
+            self._overlay.apply_message_settings(settings)
+
+        current_name = (
+            self._caster_edit.text().strip()
+            or settings.telestrator.producer_name.strip()
+        )
+        if self._joined and current_name != previous_name:
+            self._connect()

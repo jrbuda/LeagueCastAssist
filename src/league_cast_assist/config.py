@@ -102,6 +102,21 @@ class TelestratorSettings(BaseModel):
     top_inset: int = Field(default=0, ge=0, le=400)
     stream_aspect: float = Field(default=16 / 9, gt=0)
     overlay_enabled: bool = True
+    # Name shown beside your room messages. Blank lets the relay number you
+    # (producer1, producer2, ...). The drawing name on the caster tab is used
+    # first when it is set.
+    producer_name: str = ""
+    # How incoming room messages announce themselves on this machine. Every
+    # participant chooses their own: a producer on a second monitor may want the
+    # detached window while a commentator in-game wants the corner popup.
+    message_display: Literal["corner", "window", "both", "panel"] = "corner"
+    message_popup_corner: Literal[
+        "top-right", "top-left", "bottom-right", "bottom-left"
+    ] = "top-right"
+    message_popup_seconds: int = Field(default=8, ge=3, le=30)
+    # WDA_EXCLUDEFROMCAPTURE on Windows: the popup is visible to the person at
+    # the PC but absent from OBS/display capture. This is the privacy default.
+    message_hide_from_capture: bool = True
 
     @model_validator(mode="after")
     def _migrate_room_key(self) -> TelestratorSettings:

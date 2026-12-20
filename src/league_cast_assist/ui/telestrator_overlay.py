@@ -32,6 +32,7 @@ from PySide6.QtCore import (
     QAbstractNativeEventFilter,
     QPoint,
     QPointF,
+    QRect,
     QRectF,
     QSize,
     Qt,
@@ -63,7 +64,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from league_cast_assist.config import AppSettings
 from league_cast_assist.telestrator.client import StrokePublisher
+from league_cast_assist.ui.comms import CommsWindow, MessagePopup, popup_rect
 
 if sys.platform != "win32":
     raise SystemExit("The telestrator overlay requires Windows.")
@@ -163,6 +166,7 @@ NETWORK_INTERVAL_MS = 50
 # game window can be above our toolbar -- without this there is no way back.
 WM_HOTKEY = 0x0312
 HOTKEY_ID = 0xB001
+HOTKEY_CHAT_ID = 0xB002
 MOD_ALT = 0x0001
 MOD_CONTROL = 0x0002
 
@@ -202,6 +206,7 @@ TOOLTIPS = {
         "If the drawing is offset from the video: drag the blue box to fit it"
     ),
     "auto": "Go back to fitting the video automatically",
+    "messages": "Message the room (Ctrl+Alt+M)",
 }
 
 WINDOW_FLAGS = (
@@ -325,11 +330,11 @@ class Stroke(TypedDict):
 
 
 class _HotkeyFilter(QAbstractNativeEventFilter):
-    """Turns the registered Win32 hotkey into a Python callback."""
+    """Turns the registered Win32 hotkeys into Python callbacks."""
 
-    def __init__(self, callback: Callable[[], None]) -> None:
+    def __init__(self, callbacks: dict[int, Callable[[], None]]) -> None:
         super().__init__()
-        self._callback = callback
+        self._callbacks = callbacks
 
     def nativeEventFilter(self, event_type: Any, message: Any) -> Any:  # noqa: N802
         try:
@@ -337,9 +342,11 @@ class _HotkeyFilter(QAbstractNativeEventFilter):
         except Exception:  # noqa: BLE001 - not a Win32 message we understand
             return False, 0
 
-        if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID:
-            self._callback()
-            return True, 0
+        if msg.message == WM_HOTKEY:
+            callback = self._callbacks.get(int(msg.wParam))
+            if callback is not None:
+                callback()
+                return True, 0
         return False, 0
 
 
@@ -610,6 +617,7 @@ class TelestratorOverlay(QWidget):
         stream_aspect: float = 16 / 9,
         parent: QWidget | None = None,
         target_handle: int | None = None,
+        settings: AppSettings | None = None,
     ) -> None:
         super().__init__(parent)
         if top_inset < 0:
@@ -623,6 +631,8 @@ class TelestratorOverlay(QWidget):
         self._top_inset = top_inset
         self._stream_aspect = stream_aspect
         self._target: int | None = None
+        self._settings = settings
+        self._target_rect: QRect | None = None
 
         self._colour = "Red"
         self._size_name = "M"
@@ -651,6 +661,13 @@ class TelestratorOverlay(QWidget):
         self._started = False
         self._hotkey_ok = False
         self._hotkey_filter: _HotkeyFilter | None = None
+        self._comms_window: CommsWindow | None = None
+        self._message_popup: MessagePopup | None = None
+        self._messages: list[dict[str, Any]] = []
+        self._message_ids: set[object] = set()
+        self._peers: list[dict[str, str]] = []
+        self._unread = 0
+        self._comms_positioned = False
 
         self.setWindowTitle("LeagueCastAssist Telestrator")
         self.setWindowFlags(WINDOW_FLAGS)
@@ -701,26 +718,38 @@ class TelestratorOverlay(QWidget):
         self._follow_target()
 
     def _install_hotkey(self) -> None:
-        """Register Ctrl+Alt+D so Interact mode is always escapable."""
+        """Register Ctrl+Alt+D (draw/click-through) and Ctrl+Alt+M (messages)."""
         if self._hotkey_ok:
             return
 
-        self._hotkey_ok = bool(
-            user32.RegisterHotKey(None, HOTKEY_ID, MOD_CONTROL | MOD_ALT, ord("D"))
-        )
-        if not self._hotkey_ok:
+        callbacks: dict[int, Callable[[], None]] = {}
+        if user32.RegisterHotKey(None, HOTKEY_ID, MOD_CONTROL | MOD_ALT, ord("D")):
+            callbacks[HOTKEY_ID] = self.toggle_interact
+        else:
             LOGGER.warning("Ctrl+Alt+D is already taken; use the Draw button instead")
+
+        if user32.RegisterHotKey(None, HOTKEY_CHAT_ID, MOD_CONTROL | MOD_ALT, ord("M")):
+            callbacks[HOTKEY_CHAT_ID] = self.toggle_comms
+        else:
+            LOGGER.warning("Ctrl+Alt+M is already taken; use the Messages button instead")
+
+        if not callbacks:
             return
 
-        self._hotkey_filter = _HotkeyFilter(self.toggle_interact)
+        self._hotkey_ok = True
+        self._hotkey_filter = _HotkeyFilter(callbacks)
         application = QGuiApplication.instance()
         if application is not None:
             application.installNativeEventFilter(self._hotkey_filter)
-        LOGGER.info("Hotkey registered: Ctrl+Alt+D toggles drawing / click-through")
+        LOGGER.info(
+            "Hotkeys registered: Ctrl+Alt+D drawing / click-through, "
+            "Ctrl+Alt+M room messages"
+        )
 
     def _remove_hotkey(self) -> None:
         if self._hotkey_ok:
             user32.UnregisterHotKey(None, HOTKEY_ID)
+            user32.UnregisterHotKey(None, HOTKEY_CHAT_ID)
             self._hotkey_ok = False
         if self._hotkey_filter is not None:
             application = QGuiApplication.instance()
@@ -739,11 +768,36 @@ class TelestratorOverlay(QWidget):
                 "Click-through on — Ctrl+Alt+D or the Draw button to come back", 8.0
             )
 
+    def toggle_comms(self) -> None:
+        """Ctrl+Alt+M: show or hide the room-message panel over the target."""
+        if self._comms_window is not None and self._comms_window.isVisible():
+            self._comms_window.hide()
+            return
+        self._open_comms_window(activate=True)
+
+    def apply_message_settings(self, settings: AppSettings) -> None:
+        """Adopt new notification choices while the overlay is already open."""
+        self._settings = settings
+        if self._comms_window is not None:
+            self._comms_window.set_capture_hidden(
+                settings.telestrator.message_hide_from_capture
+            )
+        if self._message_popup is not None:
+            self._message_popup.set_capture_hidden(
+                settings.telestrator.message_hide_from_capture
+            )
+
     def closeEvent(self, event: QCloseEvent) -> None:
         self._closed = True
         self._follow_timer.stop()
         self._network_timer.stop()
         self._remove_hotkey()
+        if self._comms_window is not None:
+            self._comms_window.force_close()
+            self._comms_window = None
+        if self._message_popup is not None:
+            self._message_popup.close()
+            self._message_popup = None
         for window in (self._capture, self._toolbar, self._trigger):
             window.close()
         event.accept()
@@ -756,6 +810,12 @@ class TelestratorOverlay(QWidget):
         self._follow_timer.stop()
         self._network_timer.stop()
         self._remove_hotkey()
+        if self._comms_window is not None:
+            self._comms_window.force_close()
+            self._comms_window = None
+        if self._message_popup is not None:
+            self._message_popup.close()
+            self._message_popup = None
         self._hide_all()
         self.closed.emit()
         self.close()
@@ -1173,6 +1233,10 @@ class TelestratorOverlay(QWidget):
         }
         if self._target is not None:
             handles.add(self._target)
+        if self._comms_window is not None:
+            handles.add(int(self._comms_window.winId()))
+        if self._message_popup is not None and self._message_popup.isVisible():
+            handles.add(int(self._message_popup.winId()))
         return handles
 
     # ── 100 ms follow loop ─────────────────────────────────────────────────
@@ -1209,6 +1273,7 @@ class TelestratorOverlay(QWidget):
         internal_bar = not fullscreen and not can_float_above
         drawing_y = y + self._top_inset + (TOOLBAR_HEIGHT if internal_bar else 0)
         drawing_height = height - (drawing_y - y)
+        self._target_rect = QRect(x, drawing_y, width, drawing_height)
 
         if fullscreen:
             trigger_w = min(EXPAND_WIDTH, width)
@@ -1316,9 +1381,134 @@ class TelestratorOverlay(QWidget):
         self._trigger_visible = False
         self._panel_open = False
         self._last_panel_hover = 0.0
+        if self._message_popup is not None:
+            self._message_popup.hide()
+
+    # ── room messages ──────────────────────────────────────────────────────
+    def _open_comms_window(self, activate: bool = True) -> None:
+        if self._comms_window is None:
+            self._comms_window = CommsWindow(self)
+            self._comms_window.panel.send_requested.connect(self._send_message)
+            self._comms_window.panel.add_history(self._messages)
+        if self._settings is not None:
+            self._comms_window.set_capture_hidden(
+                self._settings.telestrator.message_hide_from_capture
+            )
+        if not self._comms_positioned:
+            target = self._target_rect or self.geometry()
+            corner = (
+                self._settings.telestrator.message_popup_corner
+                if self._settings is not None
+                else "top-right"
+            )
+            rect = popup_rect(target, QSize(430, 560), corner, 24)
+            self._comms_window.move(rect.topLeft())
+            self._comms_positioned = True
+        self._sync_comms_state()
+        self._comms_window.open(activate=activate)
+        if activate:
+            self._unread = 0
+            self._update_messages_button()
+
+    def _send_message(self, text: str, recipient: str) -> None:
+        if self._publisher.send_chat(text, recipient):
+            self._show_status("Message sent", 2.0)
+        else:
+            self._show_status("Not connected — message not sent", 4.0)
+
+    def _sync_comms_state(self) -> None:
+        connected = bool(getattr(self._publisher, "connected", False))
+        name = getattr(self._publisher, "assigned_name", "")
+        if self._comms_window is None:
+            return
+        self._comms_window.panel.set_connected(connected, name)
+        self._comms_window.panel.set_peers(self._peers)
+
+    def _process_comms_events(self) -> None:
+        for event in self._publisher.drain_events():
+            if not isinstance(event, dict):
+                continue
+            kind = event.get("type")
+            if kind == "presence":
+                peers = event.get("peers")
+                if isinstance(peers, list):
+                    self._peers = [
+                        peer
+                        for peer in peers
+                        if isinstance(peer, dict) and isinstance(peer.get("name"), str)
+                    ]
+                    if self._comms_window is not None:
+                        self._comms_window.panel.set_peers(self._peers)
+            elif kind == "chat_history":
+                messages = event.get("messages")
+                if isinstance(messages, list):
+                    for message in messages:
+                        self._record_message(message, notify=False)
+            elif kind == "chat":
+                self._record_message(event, notify=True)
+
+    def _record_message(self, message: dict[str, Any], *, notify: bool) -> None:
+        if not isinstance(message, dict):
+            return
+        text = message.get("text")
+        sender = message.get("sender")
+        if not isinstance(text, str) or not isinstance(sender, str):
+            return
+
+        message_id = message.get("id")
+        if message_id is not None:
+            if message_id in self._message_ids:
+                return
+            self._message_ids.add(message_id)
+        self._messages.append(message)
+        del self._messages[:-250]
+
+        if self._comms_window is not None:
+            self._comms_window.panel.add_message(message)
+
+        own = sender == getattr(self._publisher, "assigned_name", "")
+        if not notify or own:
+            return
+
+        self._unread += 1
+        self._update_messages_button()
+        self._display_message(message)
+
+    def _display_message(self, message: dict[str, Any]) -> None:
+        settings = self._settings.telestrator if self._settings is not None else None
+        mode = settings.message_display if settings is not None else "corner"
+        if mode in ("corner", "both"):
+            self._show_message_popup(message)
+        if mode in ("window", "both"):
+            self._open_comms_window(activate=False)
+
+    def _show_message_popup(self, message: dict[str, Any]) -> None:
+        if self._message_popup is None:
+            self._message_popup = MessagePopup(self)
+            self._message_popup.activated.connect(self._open_comms_window)
+
+        settings = self._settings.telestrator if self._settings is not None else None
+        target = self._target_rect or self.geometry()
+        self._message_popup.push(
+            message,
+            target=target,
+            corner=settings.message_popup_corner if settings is not None else "top-right",
+            seconds=settings.message_popup_seconds if settings is not None else 8,
+            capture_hidden=(
+                settings.message_hide_from_capture if settings is not None else True
+            ),
+        )
+
+    def _update_messages_button(self) -> None:
+        button = self._toolbar.buttons.get("messages")
+        if button is None:
+            return
+        button.setText("Messages" if not self._unread else f"Messages ({self._unread})")
 
     # ── 50 ms publish loop ─────────────────────────────────────────────────
     def _network_tick(self) -> None:
+        self._process_comms_events()
+
         for generation in self._publisher.drain_clears():
             self._strokes.clear()
             self._undo_stack.clear()
@@ -1525,6 +1715,14 @@ class _TelestratorToolbar(QWidget):
             "auto",
             "Auto",
             self._overlay.use_auto_mapping,
+        )
+
+        comms_row = self._make_group(controls_layout, "Comms")
+        self._add_button(
+            comms_row,
+            "messages",
+            "Messages",
+            self._overlay.toggle_comms,
         )
 
         _install_undo_shortcut(self, overlay.undo)
