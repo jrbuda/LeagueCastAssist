@@ -13,14 +13,20 @@ from .errors import HubError
 
 
 def client_ip(request: Request) -> str:
-    """``CF-Connecting-IP``, else the first ``X-Forwarded-For`` entry, else the socket."""
+    """The caller's address, in a form the caller cannot forge.
+
+    The site is behind Cloudflare, which sets ``CF-Connecting-IP`` itself and
+    overwrites any value the client sent. Without it, use the *last*
+    ``X-Forwarded-For`` entry: Apache appends the address it saw, while earlier
+    entries are whatever the client wrote. Last resort: the socket address.
+    """
     cf = request.headers.get("cf-connecting-ip", "").strip()
     if cf:
         return cf
-    forwarded = request.headers.get("x-forwarded-for", "")
-    first = forwarded.split(",")[0].strip()
-    if first:
-        return first
+    forwarded = [part.strip() for part in request.headers.get("x-forwarded-for", "").split(",")]
+    forwarded = [part for part in forwarded if part]
+    if forwarded:
+        return forwarded[-1]
     return request.client.host if request.client else ""
 
 
