@@ -15,7 +15,9 @@ from league_cast_assist.hub.errors import SIGN_IN_CANCELLED, HubError
 LOGGER = logging.getLogger(__name__)
 
 
-class _HubCall(QThread):
+class HubCall(QThread):
+    """Runs ``call`` off the UI thread; ``error`` holds what to show if it failed."""
+
     def __init__(self, call: Callable[[], object]) -> None:
         super().__init__()
         self._call = call
@@ -43,7 +45,11 @@ class HubSession(QObject):
         self.client = client
         self.error = ""
         self.signing_in = False
-        self.worker: _HubCall | None = None
+        self.worker: HubCall | None = None
+        # Set by the Control tab: a held claim blocks switching servers, and is given
+        # up before signing out (contract §3.4, §6.6).
+        self.claim_held = False
+        self.before_sign_out: Callable[[], object] | None = None
         self._cancelled = threading.Event()
 
     @property
@@ -61,7 +67,12 @@ class HubSession(QObject):
         self._cancelled.set()
 
     def sign_out(self) -> None:
-        self._start(self.client.sign_out)
+        def sign_out() -> None:
+            if self.before_sign_out is not None:
+                self.before_sign_out()
+            self.client.sign_out()
+
+        self._start(sign_out)
 
     def switch_server(self, server_id: str) -> None:
         self._start(lambda: self.client.switch_server(server_id))
@@ -74,7 +85,7 @@ class HubSession(QObject):
             return False
         self.error = ""
         self.signing_in = signing_in
-        self.worker = _HubCall(call)
+        self.worker = HubCall(call)
         self.worker.finished.connect(self._done)
         self.worker.start()
         self.changed.emit()

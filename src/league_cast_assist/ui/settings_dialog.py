@@ -528,6 +528,9 @@ class SettingsDialog(QDialog):
         self._hub_server = QComboBox()
         self._hub_server.activated.connect(self._hub_server_picked)
         server_layout.addRow("Server", self._hub_server)
+        self._hub_server_note = QLabel("Release your claim first")
+        self._hub_server_note.setObjectName("Muted")
+        server_layout.addRow("", self._hub_server_note)
         layout.addWidget(self._hub_server_row)
 
         self._hub_error = QLabel()
@@ -572,7 +575,8 @@ class SettingsDialog(QDialog):
             for server in servers:
                 self._hub_server.addItem(server.name, server.id)
             self._hub_server.setCurrentIndex(self._hub_server.findData(user.server))
-        self._hub_server.setEnabled(not hub.busy)
+        self._hub_server.setEnabled(not hub.busy and not hub.claim_held)
+        self._hub_server_note.setVisible(hub.claim_held)
         self._hub_server_row.setVisible(self._hub_server.count() > 0)
 
     def _hub_clicked(self) -> None:

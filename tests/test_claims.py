@@ -1,0 +1,469 @@
+"""Holding a claim, the resource stream, and the Control tab, against fakes."""
+
+# ruff: noqa: F811
+
+from __future__ import annotations
+
+import json
+import threading
+from typing import Any
+
+import httpx
+import pytest
+import test_sign_in_prompt as prompt_tests
+from test_hub_client import (  # noqa: F401  (fixtures)
+    BASE,
+    BUDA,
+    HOME,
+    LOUNGE,
+    Clock,
+    FakeHub,
+    FakeKeyring,
+    browser,
+    client,
+    clock,
+    dialog_for,
+    hub,
+    make_client,
+    ring,
+    settle,
+    window_parts,
+)
+
+from league_cast_assist.hub.claims import (
+    CLAIMED,
+    ENDED,
+    NONE,
+    RENEW_FAILING,
+    ClaimSession,
+)
+from league_cast_assist.hub.client import HubClient
+from league_cast_assist.hub.errors import UNREACHABLE, HubError
+from league_cast_assist.hub.resources import ResourceWatcher, parse_sse
+from league_cast_assist.hub.token_store import TokenStore
+from league_cast_assist.ui.control_page import ControlPage, conflict_text
+from league_cast_assist.ui.hub_session import HubSession
+
+CHANNEL = "thearchiveslol"
+
+
+def reply(resources: list[str], n: int = 1, claim_id: str = "clm_1") -> dict[str, Any]:
+    return {
+        "claim": {"id": claim_id, "channel": CHANNEL, "resources": resources, "name": "BigBuda"},
+        "claim_tokens": {"voicebots": f"claim-secret-{n}"},
+        "renew_every_seconds": 30,
+    }
+
+
+class FakeClaimHub:
+    """Stands in for ``HubClient.request``; ``fail`` makes the next calls raise."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, Any]] = []
+        self.fail: list[HubError] = []
+        self.renewals = 0
+        self.resources = ["voicebots"]
+        self.create_error: HubError | None = None
+
+    def request(self, method: str, path: str, json: Any = None, **_kw: Any) -> Any:  # noqa: A002
+        self.calls.append((method, path, json))
+        if self.fail:
+            raise self.fail.pop(0)
+        if method == "POST" and path == "/claims":
+            if self.create_error is not None:
+                raise self.create_error
+            self.resources = list(json["resources"])
+            return reply(self.resources)
+        if path.endswith("/renew"):
+            self.renewals += 1
+            return reply(self.resources, n=self.renewals + 1)
+        if method == "PATCH":
+            self.resources = [r for r in self.resources if r not in json["remove"]] + json["add"]
+            return reply(self.resources, n=99)
+        if method == "DELETE":
+            return {"ok": True}
+        raise AssertionError(path)
+
+    def renews(self) -> int:
+        return sum(1 for _m, p, _b in self.calls if p.endswith("/renew"))
+
+
+@pytest.fixture
+def fake() -> FakeClaimHub:
+    return FakeClaimHub()
+
+
+@pytest.fixture
+def held(fake, clock) -> ClaimSession:  # noqa: ANN001
+    session = ClaimSession(fake, clock=clock, start_thread=False)  # type: ignore[arg-type]
+    session.create(CHANNEL, ["voicebots"])
+    return session
+
+
+def unreachable() -> HubError:
+    return HubError(0, UNREACHABLE, "Could not reach the hub.")
+
+
+def advance(session: ClaimSession, clock: Clock, seconds: float) -> None:
+    """Moves the clock forward half a second at a time, as the renew thread would."""
+    for _ in range(int(seconds * 2)):
+        clock.now += 0.5
+        session.tick()
+
+
+# ── ClaimSession ────────────────────────────────────────────────────────────
+def test_create_holds_the_resources_and_token(held) -> None:  # noqa: ANN001
+    assert held.state == CLAIMED
+    assert held.holds("voicebots") and not held.holds("overlay:thearchiveslol")
+    assert held.token_for("voicebots") == "claim-secret-1"
+    assert held.token_for("overlay") is None
+
+
+def test_renews_every_30_seconds_with_the_newest_token(held, fake, clock) -> None:  # noqa: ANN001
+    advance(held, clock, 29.5)
+    assert fake.renews() == 0
+    advance(held, clock, 0.5)
+    assert fake.renews() == 1
+    assert held.token_for("voicebots") == "claim-secret-2"
+    advance(held, clock, 30)
+    assert fake.renews() == 2
+    assert held.token_for("voicebots") == "claim-secret-3"
+
+
+def test_failed_renew_retries_at_5_then_10_seconds(held, fake, clock) -> None:  # noqa: ANN001
+    changes: list[str] = []
+    held._on_change = lambda: changes.append(held.state)
+    fake.fail = [unreachable(), unreachable()]
+    advance(held, clock, 30)
+    assert fake.renews() == 1 and held.state == RENEW_FAILING
+    assert held.token_for("voicebots") == "claim-secret-1"  # still usable meanwhile
+    advance(held, clock, 4.5)
+    assert fake.renews() == 1
+    advance(held, clock, 0.5)
+    assert fake.renews() == 2
+    advance(held, clock, 9.5)
+    assert fake.renews() == 2
+    advance(held, clock, 0.5)
+    assert fake.renews() == 3
+    assert held.state == CLAIMED  # survived two missed renews
+    assert changes == [RENEW_FAILING, CLAIMED]
+
+
+def test_server_errors_are_retried_too(held, fake, clock) -> None:  # noqa: ANN001
+    fake.fail = [HubError(503, "unavailable", "Busy.")]
+    advance(held, clock, 30)
+    assert held.state == RENEW_FAILING
+    advance(held, clock, 5)
+    assert held.state == CLAIMED
+
+
+def test_ends_90_seconds_after_the_last_good_renew(held, fake, clock) -> None:  # noqa: ANN001
+    fake.fail = [unreachable()] * 100
+    advance(held, clock, 89.5)
+    assert held.state == RENEW_FAILING
+    advance(held, clock, 0.5)
+    assert held.state == ENDED
+    assert held.end_reason == "the connection to the hub was lost"
+    assert held.token_for("voicebots") is None
+    calls = len(fake.calls)
+    advance(held, clock, 60)
+    assert len(fake.calls) == calls  # no more renews once ended
+
+
+def test_claim_ended_on_renew_ends_it_at_once(held, fake, clock) -> None:  # noqa: ANN001
+    fake.fail = [HubError(410, "claim_ended", "The claim has ended (forced).")]
+    advance(held, clock, 30)
+    assert held.state == ENDED
+    assert held.end_reason == "The claim has ended (forced)."
+    assert not held.holds("voicebots") and held.token_for("voicebots") is None
+
+
+def test_already_claimed_by_you_adopts_that_claim(fake, clock) -> None:  # noqa: ANN001
+    earlier = reply(["voicebots", "overlay:thearchiveslol"], claim_id="clm_old")["claim"]
+    fake.create_error = HubError(409, "already_claimed_by_you", "Yours.", {"claim": earlier})
+    fake.resources = earlier["resources"]
+    session = ClaimSession(fake, clock=clock, start_thread=False)  # type: ignore[arg-type]
+    session.create(CHANNEL, ["voicebots"])
+    assert session.state == CLAIMED
+    assert session.resources == ("voicebots", "overlay:thearchiveslol")
+    assert fake.calls[-1][1] == "/claims/clm_old/renew"
+    assert session.token_for("voicebots") is not None
+
+
+def test_claimed_by_other_raises_with_every_conflict(fake, clock) -> None:  # noqa: ANN001
+    conflicts = [
+        {"resource": "voicebots", "name": "Ana", "channel": "thearchiveslol2"},
+        {"resource": "pov-node:node1", "name": "Bo", "channel": "thearchiveslol3"},
+    ]
+    fake.create_error = HubError(409, "claimed_by_other", "x", {"conflicts": conflicts})
+    session = ClaimSession(fake, clock=clock, start_thread=False)  # type: ignore[arg-type]
+    with pytest.raises(HubError) as caught:
+        session.create(CHANNEL, ["voicebots", "pov-node:node1"])
+    assert session.state == NONE
+    assert conflict_text(caught.value) == (
+        "VoiceBots is held by Ana on thearchiveslol2\nnode1 is held by Bo on thearchiveslol3"
+    )
+
+
+def test_change_and_release(held, fake) -> None:  # noqa: ANN001
+    held.change(["overlay:thearchiveslol"], [])
+    assert held.resources == ("voicebots", "overlay:thearchiveslol")
+    assert held.token_for("voicebots") == "claim-secret-99"
+    held.release()
+    assert held.state == NONE and held.claim_id is None
+    assert fake.calls[-1][:2] == ("DELETE", "/claims/clm_1")
+
+
+def test_removing_everything_ends_the_claim(held) -> None:  # noqa: ANN001
+    held.change([], ["voicebots"])
+    assert held.state == NONE
+
+
+def test_release_on_exit_never_waits_long(held, fake) -> None:  # noqa: ANN001
+    gate = threading.Event()
+    original = fake.request
+
+    def slow(method: str, path: str, **kw: Any) -> Any:
+        gate.wait(5)
+        return original(method, path, **kw)
+
+    fake.request = slow  # type: ignore[method-assign]
+    import time
+
+    started = time.monotonic()
+    held.release_within(0.2)
+    assert time.monotonic() - started < 1
+    gate.set()
+
+
+def test_claim_tokens_are_never_logged(held, fake, clock, caplog) -> None:  # noqa: ANN001
+    fake.fail = [unreachable()]
+    with caplog.at_level("DEBUG"):
+        advance(held, clock, 100)
+        held.release()
+    assert "claim-secret" not in caplog.text
+
+
+# ── Server-Sent Events ──────────────────────────────────────────────────────
+def test_sse_parser_joins_data_lines_and_skips_keepalives() -> None:
+    lines = [
+        ": keep-alive",
+        "",
+        "event: resources",
+        'data: {"a":',
+        "data: 1}",
+        "",
+        ": keep-alive\r\n",
+        "\r\n",
+        "data: plain",
+        "",
+    ]
+    assert list(parse_sse(lines)) == [("resources", '{"a":\n1}'), ("message", "plain")]
+
+
+def sse_hub(doc: dict, drops: list[int]) -> Any:
+    """A hub whose event stream sends ``doc`` then closes; counts connections."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/hub")
+        if path == "/auth/token":
+            return FakeHub().pair(HOME["id"])
+        assert path == "/resources/events"
+        drops.append(1)
+        body = f": keep-alive\n\nevent: resources\ndata: {json.dumps(doc)}\n\n"
+        return httpx.Response(200, text=body, headers={"Content-Type": "text/event-stream"})
+
+    return handler
+
+
+def test_watcher_reconnects_after_the_stream_drops(ring) -> None:  # noqa: ANN001
+    connects: list[int] = []
+    http = httpx.Client(transport=httpx.MockTransport(sse_hub({"resources": []}, connects)))
+    hub_client = HubClient(BASE, TokenStore(ring), http)
+    hub_client.sign_in(browser)
+    docs: list[dict] = []
+    two = threading.Event()
+
+    def on_doc(doc: dict) -> None:
+        docs.append(doc)
+        if len(docs) >= 2:
+            two.set()
+
+    watcher = ResourceWatcher(hub_client, on_doc, reconnect_after=0.05)
+    watcher.start()
+    try:
+        assert two.wait(5)
+    finally:
+        watcher.stop()
+    assert len(connects) >= 2
+    assert docs[0] == {"resources": []}
+
+
+# ── The Control tab ─────────────────────────────────────────────────────────
+def doc(*entries: dict, stale: bool = False) -> dict:
+    return {
+        "channels": [CHANNEL, "thearchiveslol2"],
+        "resources": list(entries),
+        "nodes_stale_since": 1797800000 if stale else None,
+    }
+
+
+@pytest.fixture
+def page(qapp, client, fake, clock) -> ControlPage:  # noqa: ANN001
+    session = HubSession(client)
+    control = ControlPage(session)
+    control.claim_session.close()
+    control.claim_session = ClaimSession(
+        fake, on_change=control._claim_changed.emit, clock=clock, start_thread=False
+    )  # type: ignore[arg-type]
+    control._set_channels([CHANNEL, "thearchiveslol2"])
+    yield control
+    control.deleteLater()
+
+
+def box(page: ControlPage, rid: str) -> Any:
+    return page._boxes[rid]
+
+
+def test_signed_out_shows_only_sign_in(qapp, hub, ring) -> None:  # noqa: ANN001
+    control = ControlPage(HubSession(make_client(hub, ring)))
+    assert control._stack.currentIndex() == 0
+    assert control._sign_in.text() == "Sign in with Discord"
+    control.claim_session.close()
+
+
+def test_resources_held_by_others_or_offline_are_disabled(page) -> None:  # noqa: ANN001
+    held_by = {"claim_id": "clm_x", "name": "Ana", "channel": "thearchiveslol2"}
+    page._on_doc(
+        doc(
+            {"id": "voicebots", "available": True, "held_by": held_by},
+            {"id": "pov-node:node1", "available": False, "held_by": None},
+            {"id": "pov-node:node2", "available": True, "held_by": None},
+        )
+    )
+    assert box(page, "voicebots").text() == "VoiceBots (held by Ana on thearchiveslol2)"
+    assert not box(page, "voicebots").isEnabled()
+    assert box(page, "pov-node:node1").text() == "node1 (offline)"
+    assert not box(page, "pov-node:node1").isEnabled()
+    assert box(page, "pov-node:node2").isEnabled()
+    assert box(page, f"overlay:{CHANNEL}").text() == "Overlay"
+    assert page._stale.isHidden()
+    page._on_doc(doc(stale=True))
+    assert not page._stale.isHidden()
+
+
+def test_claim_update_release_and_locked_channel(qapp, page, fake) -> None:  # noqa: ANN001
+    page._on_doc(doc())
+    assert not page._claim.isEnabled()
+    box(page, "voicebots").setChecked(True)
+    assert page._claim.isEnabled()
+    page.claim_session.create(CHANNEL, ["voicebots"])
+    qapp.processEvents()
+    assert page._claim.isHidden() and not page._release.isHidden()
+    assert not page._channel.isEnabled()
+    assert not page._update.isEnabled()  # nothing changed yet
+    box(page, f"overlay:{CHANNEL}").setChecked(True)
+    assert page._update.isEnabled()
+    page.claim_session.release()
+    qapp.processEvents()
+    assert not page._claim.isHidden() and page._channel.isEnabled()
+
+
+def test_a_renew_keeps_ticks_waiting_for_update(qapp, page, fake, clock) -> None:  # noqa: ANN001
+    page.claim_session.create(CHANNEL, ["voicebots"])
+    qapp.processEvents()
+    overlay = f"overlay:{CHANNEL}"
+    box(page, overlay).setChecked(True)
+    advance(page.claim_session, clock, 30)
+    qapp.processEvents()
+    assert fake.renews() == 1
+    assert box(page, overlay).isChecked() and page._update.isEnabled()
+    page.claim_session.change([overlay], ["voicebots"])
+    qapp.processEvents()
+    assert not box(page, "voicebots").isChecked() and not page._update.isEnabled()
+
+
+def test_conflict_message_lists_every_conflict(qapp, page, fake) -> None:  # noqa: ANN001
+    conflicts = [{"resource": "voicebots", "name": "Ana", "channel": "thearchiveslol2"}]
+    fake.create_error = HubError(409, "claimed_by_other", "x", {"conflicts": conflicts})
+    page._done({"error": fake.create_error})
+    assert page._note.text() == "VoiceBots is held by Ana on thearchiveslol2"
+    assert not page._note.isHidden()
+
+
+def test_lost_claim_banners(qapp, page, fake, clock) -> None:  # noqa: ANN001
+    page.claim_session.create(CHANNEL, ["voicebots"])
+    qapp.processEvents()
+    assert page._banner.isHidden()
+    fake.fail = [unreachable()] * 100
+    advance(page.claim_session, clock, 30)
+    qapp.processEvents()
+    assert page._banner.text() == "Connection to the hub lost, retrying"
+    assert not page._banner.isHidden()
+    advance(page.claim_session, clock, 60)
+    qapp.processEvents()
+    assert page._banner.text() == "Your claim ended: the connection to the hub was lost"
+
+
+def test_test_server_bar_only_on_a_test_server(qapp, hub, ring) -> None:  # noqa: ANN001
+    hub.servers = [HOME, LOUNGE]
+    hub_client = make_client(hub, ring)
+    hub_client.sign_in(browser)
+    control = ControlPage(HubSession(hub_client))
+    assert control._test_bar.isHidden()
+    hub_client.switch_server(LOUNGE["id"])
+    control._on_hub_changed()
+    assert not control._test_bar.isHidden()
+    assert control._test_bar.text() == "TEST SERVER: Buda's Lounge"
+    control.claim_session.close()
+
+
+def test_server_choice_is_locked_while_claimed(qapp, hub, ring, fake, clock) -> None:  # noqa: ANN001
+    hub.servers = [HOME, LOUNGE]
+    hub_client = make_client(hub, ring)
+    hub_client.sign_in(browser)
+    session = HubSession(hub_client)
+    control = ControlPage(session)
+    control.claim_session.close()
+    control.claim_session = ClaimSession(
+        fake, on_change=control._claim_changed.emit, clock=clock, start_thread=False
+    )  # type: ignore[arg-type]
+    dialog = dialog_for(session)
+    assert dialog._hub_server.isEnabled()
+    control.claim_session.create(CHANNEL, ["voicebots"])
+    qapp.processEvents()
+    assert not dialog._hub_server.isEnabled()
+    assert not dialog._hub_server_note.isHidden()
+    control.claim_session.release()
+    qapp.processEvents()
+    assert dialog._hub_server.isEnabled()
+
+
+def test_sign_out_releases_the_claim_first(qapp, page, fake) -> None:  # noqa: ANN001
+    page.claim_session.create(CHANNEL, ["voicebots"])
+    page._hub.sign_out()
+    settle(page._hub)
+    assert ("DELETE", "/claims/clm_1", None) in fake.calls
+    assert page.claim_session.state == NONE
+    assert not page._hub.client.signed_in
+
+
+@pytest.mark.parametrize(("role", "shown"), [("caster", False), ("producer", True), ("both", True)])
+def test_control_tab_follows_the_role(
+    qapp, monkeypatch, window_parts, role, shown  # noqa: ANN001
+) -> None:
+    monkeypatch.setattr(prompt_tests.main_window, "SignInPrompt", lambda *_a: Skip())
+    window = prompt_tests.first_run(monkeypatch, window_parts, role)
+    try:
+        tabs = window._tabs
+        assert tabs.isTabVisible(tabs.indexOf(window._control_page)) is shown
+        assert window._control_page._active is shown
+    finally:
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+class Skip:
+    def exec(self) -> int:
+        return 0
