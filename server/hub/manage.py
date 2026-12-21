@@ -33,6 +33,10 @@ from app.tiers import TierStore
 from app.voicebots_import import GrantsError, read_grants
 
 
+class SettingsError(Exception):
+    """The environment lacks a setting this command needs."""
+
+
 def _discord_id(value: str) -> str:
     if not (value.isdigit() and 15 <= len(value) <= 21):
         raise argparse.ArgumentTypeError(f"{value!r} is not a Discord id")
@@ -128,11 +132,14 @@ def _services(settings: Settings, args: argparse.Namespace, clock: Callable[[], 
 def _import(settings: Settings, args: argparse.Namespace, clock: Callable[[], float]) -> None:
     grants = read_grants(args.path, args.guild)
     if settings.discord_guild_id and settings.discord_guild_id != args.guild:
-        grants.warnings.append(f"the hub governs guild {settings.discord_guild_id}, not this one")
+        grants.warnings.append(
+            f"the hub governs guild {settings.discord_guild_id}; "
+            f"these tiers apply only once it governs {args.guild}"
+        )
     db = Database(settings.db_path)
     db.open()
     try:
-        store = TierStore(db, settings, clock)
+        store = TierStore(db, settings, clock, guild_id=args.guild)
         listing = store.list()
         existing = {("role", r["id"]): r["tier"] for r in listing["roles"]}
         existing |= {("user", u["id"]): u["tier"] for u in listing["users"]}
@@ -149,7 +156,13 @@ def _import(settings: Settings, args: argparse.Namespace, clock: Callable[[], fl
                 detail = f"{old or 'unset'} -> {tier}"
                 if not args.dry_run:
                     (store.set_role if kind == "role" else store.set_user)(key, tier)
-                    _audit(settings, clock, "permissions.change", f"{kind}:{key}", detail)
+                    _audit(
+                        settings,
+                        clock,
+                        "permissions.change",
+                        f"{kind}:{key}",
+                        f"{detail} (guild {args.guild})",
+                    )
                 print(f"{kind} {key}: {detail}")
                 written += 1
         for warning in grants.warnings:
@@ -160,12 +173,15 @@ def _import(settings: Settings, args: argparse.Namespace, clock: Callable[[], fl
 
 
 def _tiers(settings: Settings, args: argparse.Namespace, clock: Callable[[], float]) -> None:
+    if not settings.discord_guild_id:
+        raise SettingsError("HUB_DISCORD_GUILD_ID is not set; tiers belong to one Discord server")
     db = Database(settings.db_path)
     db.open()
     try:
         store = TierStore(db, settings, clock)
         if args.command == "tier-list":
             listing = store.list()
+            print(f"guild {store.guild_id}")
             for row in listing["roles"]:
                 print(f"role {row['id']}: {row['tier']}")
             for row in listing["users"]:
@@ -182,7 +198,13 @@ def _tiers(settings: Settings, args: argparse.Namespace, clock: Callable[[], flo
             clearer = store.clear_role if kind == "role" else store.clear_user
             old = clearer(key)
             detail = f"{old or 'unset'} -> unset"
-        _audit(settings, clock, "permissions.change", f"{kind}:{key}", detail)
+        _audit(
+            settings,
+            clock,
+            "permissions.change",
+            f"{kind}:{key}",
+            f"{detail} (guild {store.guild_id})",
+        )
         print(f"{kind} {key}: {detail}")
     finally:
         db.close()
@@ -205,7 +227,7 @@ def main(
             _import(settings, args, clock)
         else:
             _tiers(settings, args, clock)
-    except (GrantsError, KeyStoreError, ServiceError) as exc:
+    except (GrantsError, KeyStoreError, ServiceError, SettingsError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0

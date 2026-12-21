@@ -76,7 +76,7 @@ def build_router(
             action="permissions.change",
             target=target,
             result="ok",
-            detail=f"{old or 'unset'} -> {new or 'unset'}",
+            detail=f"{old or 'unset'} -> {new or 'unset'} (guild {tiers.guild_id})",
         )
 
     @router.get("/tiers")

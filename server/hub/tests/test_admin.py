@@ -86,9 +86,10 @@ def as_tier(client, tier: str, user_id: str = ROOT, name: str = "Root") -> dict[
     return {"Authorization": f"Bearer {token}"}
 
 
-def changes(settings) -> list[tuple[str, str, str, str]]:
+def changes(settings, guild=GUILD) -> list[tuple[str, str, str, str]]:
+    """Tier changes; every one must name the guild it was made for."""
     return [
-        (a["actor_id"], a["via"], a["target"], a["detail"])
+        (a["actor_id"], a["via"], a["target"], a["detail"].removesuffix(f" (guild {guild})"))
         for a in audit_lines(settings)
         if a["action"] == "permissions.change"
     ]
@@ -281,11 +282,11 @@ def run_import(settings, path, *extra, guild=GUILD) -> int:
     )
 
 
-def rows(settings) -> dict[str, str]:
+def rows(settings, guild=GUILD) -> dict[str, str]:
     db = Database(settings.db_path)
     db.open()
     try:
-        listing = TierStore(db, settings, time.time).list()
+        listing = TierStore(db, settings, time.time, guild_id=guild).list()
     finally:
         db.close()
     return {row["id"]: row["tier"] for row in listing["roles"] + listing["users"]}
@@ -339,3 +340,83 @@ def test_import_errors(admin_settings, permissions_file, tmp_path, capsys):
     assert run_import(admin_settings, broken) == 1
     assert run_import(admin_settings, permissions_file, "--dry-run", guild=OTHER_GUILD) == 0
     assert f"warning: the hub governs guild {GUILD}" in capsys.readouterr().out
+
+
+# --- tiers belong to one guild ----------------------------------------------------
+
+
+def hub_for(settings, guild_id: str, roles: dict[str, list[str]]):
+    """A hub governing ``guild_id``, on the same database, with these members."""
+
+    def discord(request: httpx.Request) -> httpx.Response:
+        assert f"/guilds/{guild_id}/" in request.url.path
+        user_id = request.url.path.rsplit("/", 1)[1]
+        if user_id not in roles:
+            return httpx.Response(404)
+        return httpx.Response(200, json={"user": {"username": "X"}, "roles": roles[user_id]})
+
+    settings = dataclasses.replace(settings, discord_guild_id=guild_id)
+    return TestClient(create_app(settings, discord_transport=httpx.MockTransport(discord)))
+
+
+def test_tiers_do_not_follow_a_user_to_another_guild(admin_settings):
+    """ALICE and BOB are in both servers; access given in one must not reach the other."""
+    members = {ALICE: [ROLE_A], BOB: [ROLE_B], ROOT: []}
+    with hub_for(admin_settings, GUILD, members) as test_hub:
+        admin = as_tier(test_hub, "admin")
+        test_hub.put(f"{TIERS_URL}/users/{ALICE}", json={"tier": "admin"}, headers=admin)
+        test_hub.put(f"{TIERS_URL}/roles/{ROLE_B}", json={"tier": "producer"}, headers=admin)
+        state = test_hub.app.state
+        assert state.gate.check(ALICE).tier == "admin"
+        assert state.gate.check(BOB).tier == "producer"
+        refresh = state.tokens.pair(ALICE, "Alice", "admin", TIER_SCOPES["admin"])["refresh_token"]
+        secret = state.services.create("svc_voicebots")
+
+    with hub_for(admin_settings, OTHER_GUILD, members) as real_hub:
+        admin = as_tier(real_hub, "admin")
+        listing = real_hub.get(TIERS_URL, headers=admin).json()
+        assert (listing["roles"], listing["users"]) == ([], [])
+        # A sign-in kept from the test server is refused, and so are the web panels.
+        resp = real_hub.post("/hub/auth/refresh", json={"refresh_token": refresh})
+        assert (resp.status_code, resp.json()["error"]) == (403, "gate_refused")
+        for user_id in (ALICE, BOB):
+            headers = {
+                "Authorization": f"Service svc_voicebots:{secret}",
+                "X-On-Behalf-Of": user_id,
+            }
+            found = real_hub.get(f"/hub/svc/user/{user_id}", headers=headers).json()
+            assert (found["tier"], found["scopes"]) == ("none", [])
+        # Their tier here is their own, and changing it leaves the test server alone.
+        real_hub.put(f"{TIERS_URL}/users/{ALICE}", json={"tier": "viewer"}, headers=admin)
+        assert real_hub.app.state.gate.check(ALICE).tier == "viewer"
+        real_hub.delete(f"{TIERS_URL}/roles/{ROLE_B}", headers=admin)
+    assert rows(admin_settings, GUILD) == {ALICE: "admin", ROLE_B: "producer"}
+    assert rows(admin_settings, OTHER_GUILD) == {ALICE: "viewer"}
+
+
+def test_import_for_another_guild_does_not_apply_yet(admin_settings, permissions_file):
+    assert run_import(admin_settings, permissions_file, guild=OTHER_GUILD) == 0
+    assert rows(admin_settings, GUILD) == {}
+    assert rows(admin_settings, OTHER_GUILD) == {GONE: "admin"}
+    assert changes(admin_settings, OTHER_GUILD) == [("", "cli", f"user:{GONE}", "unset -> admin")]
+
+
+def test_rows_without_a_guild_are_dropped_on_upgrade(admin_settings):
+    db = Database(admin_settings.db_path)
+    db.open()
+    for table, column in (("role_tiers", "role_id"), ("user_tiers", "user_id")):
+        db.conn.execute(f"DROP TABLE {table}")
+        db.conn.execute(
+            f"CREATE TABLE {table} ({column} TEXT PRIMARY KEY, tier TEXT, updated_at INTEGER)"
+        )
+        db.conn.execute(f"INSERT INTO {table} VALUES(?, 'admin', 0)", (ALICE,))
+    db.close()
+    assert rows(admin_settings) == {}
+    assert manage.main(["tier-set", "--user", ALICE, "viewer"], settings=admin_settings) == 0
+    assert rows(admin_settings) == {ALICE: "viewer"}
+
+
+def test_cli_needs_to_know_the_guild(admin_settings, capsys):
+    unset = dataclasses.replace(admin_settings, discord_guild_id="")
+    assert manage.main(["tier-set", "--user", ALICE, "admin"], settings=unset) == 1
+    assert "HUB_DISCORD_GUILD_ID is not set" in capsys.readouterr().err
