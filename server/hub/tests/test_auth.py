@@ -504,13 +504,14 @@ def test_auth_rate_limit(hub, real_clock):
     assert limited.status_code == 429
     assert limited.json()["error"] == "rate_limited"
     assert 1 <= int(limited.headers["retry-after"]) <= 60
-    # Another client IP has its own budget; CF-Connecting-IP wins over X-Forwarded-For.
+    # Another client IP (the last X-Forwarded-For entry, added by Apache) has its own budget.
     other = hub.post(
         "/hub/auth/revoke",
         json={"refresh_token": "rt_x"},
-        headers={"X-Forwarded-For": "203.0.113.7, 10.0.0.1"},
+        headers={"X-Forwarded-For": "10.0.0.1, 203.0.113.7"},
     )
     assert other.status_code == 200
+    # CF-Connecting-IP wins over X-Forwarded-For.
     for _ in range(9):
         hub.post(
             "/hub/auth/revoke",
@@ -529,6 +530,23 @@ def test_auth_rate_limit(hub, real_clock):
     assert hub.post("/hub/auth/revoke", json={"refresh_token": "rt_x"}).status_code == 200
     # Other routes are not limited.
     assert hub.get("/hub/health").status_code == 200
+
+
+def test_forged_forwarded_for_does_not_escape_the_limit(hub):
+    # Apache appends the real address last; a client can only write the earlier entries.
+    for n in range(10):
+        resp = hub.post(
+            "/hub/auth/revoke",
+            json={"refresh_token": "rt_x"},
+            headers={"X-Forwarded-For": f"10.9.9.{n}, 203.0.113.50"},
+        )
+        assert resp.status_code == 200
+    forged = hub.post(
+        "/hub/auth/revoke",
+        json={"refresh_token": "rt_x"},
+        headers={"X-Forwarded-For": "10.9.9.99, 203.0.113.50"},
+    )
+    assert forged.status_code == 429
 
 
 # -- no secrets in logs ----------------------------------------------------------
