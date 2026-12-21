@@ -101,3 +101,21 @@ class DiscordClient:
         user = data.get("user") or {}
         name = user.get("global_name") or user.get("username") or user_id
         return Member(name=str(name), roles=[str(role) for role in data.get("roles", [])])
+
+    def guild_roles(self) -> list[dict[str, str]]:
+        """The hub guild's roles, highest first, without ``@everyone``."""
+        guild_id = self.settings.discord_guild_id
+        try:
+            resp = self.http.get(
+                f"{API}/guilds/{guild_id}/roles",
+                headers={"Authorization": f"Bot {self.settings.discord_bot_token}"},
+            )
+        except httpx.HTTPError as exc:
+            raise DiscordError(f"role lookup failed: {type(exc).__name__}") from None
+        if resp.status_code != 200:
+            raise DiscordError(f"role lookup returned {resp.status_code}")
+        # Discord never lists @everyone (id = guild id) on a member, so a tier on it
+        # would do nothing.
+        roles = [role for role in resp.json() if str(role["id"]) != guild_id]
+        roles.sort(key=lambda role: role.get("position", 0), reverse=True)
+        return [{"id": str(role["id"]), "name": str(role.get("name", ""))} for role in roles]

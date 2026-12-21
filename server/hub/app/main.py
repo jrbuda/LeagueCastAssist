@@ -18,6 +18,7 @@ Routes, all under ``/hub`` (Apache forwards the prefix unchanged)::
     PATCH /hub/claims/{id}           add or remove resources (contract §6.5)
     DELETE /hub/claims/{id}          release (contract §6.6)
     POST /hub/claims/{id}/force-release   admin only (contract §6.7)
+    /hub/admin/*                     tiers, guild roles, live claims (contract §4.3)
     /hub/svc/*                       the same for the web panels (contract §8)
 
 Nothing touches the filesystem until start-up (the lifespan), so importing this
@@ -39,10 +40,11 @@ import httpx
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from . import __version__, audit, auth, claims_api, errors, service_api
+from . import __version__, admin_api, audit, auth, claims_api, errors, service_api
 from .claims import ClaimStore
 from .config import Settings
 from .db import Database
+from .directory import Directory
 from .discord_api import DiscordClient
 from .feed import ResourceFeed
 from .gate import Gate
@@ -210,6 +212,16 @@ def create_app(
             feed=feed,
             limiter=RateLimiter(60, 60.0, clock),
             clock=clock,
+        )
+    )
+    app.include_router(
+        admin_api.build_router(
+            settings=settings,
+            tiers=tiers,
+            claims=claim_store,
+            tokens=tokens,
+            directory=Directory(discord, clock),
+            audit_log=audit_log,
         )
     )
     app.include_router(

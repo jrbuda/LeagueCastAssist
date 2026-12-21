@@ -8,6 +8,7 @@
     .venv/bin/python manage.py tier-clear --role <id>
     .venv/bin/python manage.py tier-clear --user <id>
     .venv/bin/python manage.py tier-list
+    .venv/bin/python manage.py import-voicebots-permissions <permissions.json> --guild <id>
     .venv/bin/python manage.py service-create <id>
     .venv/bin/python manage.py service-disable <id>
 
@@ -29,6 +30,7 @@ from app.keys import KeyStore, KeyStoreError
 from app.permissions import TIERS
 from app.services import SERVICE_IDS, ServiceError, ServiceStore
 from app.tiers import TierStore
+from app.voicebots_import import GrantsError, read_grants
 
 
 def _discord_id(value: str) -> str:
@@ -59,6 +61,13 @@ def _parser() -> argparse.ArgumentParser:
     tier_clear = commands.add_parser("tier-clear", help="remove a role or user mapping")
     _target(tier_clear)
     commands.add_parser("tier-list", help="show role and user mappings and superadmins")
+    importer = commands.add_parser(
+        "import-voicebots-permissions", help="copy one guild's grants from the VoiceBots panel"
+    )
+    importer.add_argument("path", help="the panel's permissions.json")
+    importer.add_argument("--guild", type=_discord_id, required=True, help="Discord server id")
+    importer.add_argument("--dry-run", action="store_true", help="print without writing")
+    importer.add_argument("--overwrite", action="store_true", help="replace existing rows")
     service_create = commands.add_parser(
         "service-create", help="create a web panel's credential and print its secret once"
     )
@@ -116,6 +125,40 @@ def _services(settings: Settings, args: argparse.Namespace, clock: Callable[[], 
         db.close()
 
 
+def _import(settings: Settings, args: argparse.Namespace, clock: Callable[[], float]) -> None:
+    grants = read_grants(args.path, args.guild)
+    if settings.discord_guild_id and settings.discord_guild_id != args.guild:
+        grants.warnings.append(f"the hub governs guild {settings.discord_guild_id}, not this one")
+    db = Database(settings.db_path)
+    db.open()
+    try:
+        store = TierStore(db, settings, clock)
+        listing = store.list()
+        existing = {("role", r["id"]): r["tier"] for r in listing["roles"]}
+        existing |= {("user", u["id"]): u["tier"] for u in listing["users"]}
+        written = 0
+        for kind, key, tier in grants.rows:
+            old = existing.get((kind, key))
+            if kind == "user" and key in settings.superadmins:
+                print(f"{kind} {key}: skipped, a superadmin is always admin")
+            elif old == tier:
+                print(f"{kind} {key}: already {tier}")
+            elif old is not None and not args.overwrite:
+                print(f"{kind} {key}: kept {old} (the panel has {tier}; --overwrite replaces it)")
+            else:
+                detail = f"{old or 'unset'} -> {tier}"
+                if not args.dry_run:
+                    (store.set_role if kind == "role" else store.set_user)(key, tier)
+                    _audit(settings, clock, "permissions.change", f"{kind}:{key}", detail)
+                print(f"{kind} {key}: {detail}")
+                written += 1
+        for warning in grants.warnings:
+            print(f"warning: {warning}")
+        print(f"{written} {'would be written (dry run)' if args.dry_run else 'written'}")
+    finally:
+        db.close()
+
+
 def _tiers(settings: Settings, args: argparse.Namespace, clock: Callable[[], float]) -> None:
     db = Database(settings.db_path)
     db.open()
@@ -158,9 +201,11 @@ def main(
             _keys(KeyStore(settings.key_dir, clock=clock), args)
         elif args.command.startswith("service-"):
             _services(settings, args, clock)
+        elif args.command == "import-voicebots-permissions":
+            _import(settings, args, clock)
         else:
             _tiers(settings, args, clock)
-    except (KeyStoreError, ServiceError) as exc:
+    except (GrantsError, KeyStoreError, ServiceError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0
