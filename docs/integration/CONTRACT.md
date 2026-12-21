@@ -197,8 +197,8 @@ action** on a service. One claim token per service that the claim touches.
 5. For a state-changing route: `typ` must be `claim` → else `403 claim_required`.
    The route's resource must be in `resources` → else `409 not_claimed`.
    The route's scope must be in `scopes` → else `403 not_permitted`.
-   VoiceBots also requires the request's Discord server to equal the token's `server`, on
-   read-only routes too → else `403 not_permitted`.
+   VoiceBots acts on the token's `server`, on read-only routes too. A request that names a
+   different Discord server → `403 not_permitted`.
 6. Record the action in the service's audit log (§10) with `sub`, `name`, `claim_id`.
 
 Services do **not** call the hub per request. They only fetch the JWKS (§3.1) and, for web
@@ -251,7 +251,8 @@ LCA Admin page uses, or with `server/hub/manage.py` on the server:
 - `DELETE /hub/admin/tiers/roles/{role_id}` / `DELETE /hub/admin/tiers/users/{user_id}`
 - `GET /hub/admin/roles` → the guild's roles `[{"id","name"}]`, read by the bot
 - `GET /hub/admin/claims` → `{"claims": [...]}`: every live claim on The Archives, plus any
-  tester's claim that holds a shared resource (§5.2), for force-release
+  tester's claim that holds a shared resource (§5.2), for force-release. Superadmins get
+  every live claim. A claim that is not listed for an admin is `404 not_found` to them.
 - Every change is audited as `permissions.change`.
 
 Rules:
@@ -286,7 +287,8 @@ A **superadmin** may make a user a **tester** on a test server. Nobody else can,
   with real broadcasts. A superadmin can allow those per tester (`shared`).
 - The hub checks the tester list on every claim create, change and renew. Removing a tester,
   or taking `shared` away, therefore stops them within 60 s; the hub also ends their claims
-  that need what they lost.
+  that need what they lost. They can still read status until their access token expires (at
+  most 10 minutes).
 
 Routes, superadmins only (else `403 not_permitted`):
 
@@ -294,7 +296,8 @@ Routes, superadmins only (else `403 not_permitted`):
   `name` is empty for someone who is not a member of that server.
 - `PUT /hub/owner/testers/{server_id}/{user_id}` with `{"shared": false}`
 - `DELETE /hub/owner/testers/{server_id}/{user_id}`
-- A server that is not a test server → `404 not_found`.
+- A server that is not a test server → `404 not_found`. A superadmin cannot be made a tester
+  (`400 invalid_request`): they already have every server.
 - Every change is audited as `testers.change`.
 
 The token pair's `user` (§3.4) and `GET /hub/me` carry `"superadmin": true` for superadmins.
