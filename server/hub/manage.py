@@ -8,6 +8,8 @@
     .venv/bin/python manage.py tier-clear --role <id>
     .venv/bin/python manage.py tier-clear --user <id>
     .venv/bin/python manage.py tier-list
+    .venv/bin/python manage.py service-create <id>
+    .venv/bin/python manage.py service-disable <id>
 
 Settings come from the same environment as the service (``/etc/lca-hub.env``).
 """
@@ -25,6 +27,7 @@ from app.config import Settings
 from app.db import Database
 from app.keys import KeyStore, KeyStoreError
 from app.permissions import TIERS
+from app.services import SERVICE_IDS, ServiceError, ServiceStore
 from app.tiers import TierStore
 
 
@@ -56,6 +59,14 @@ def _parser() -> argparse.ArgumentParser:
     tier_clear = commands.add_parser("tier-clear", help="remove a role or user mapping")
     _target(tier_clear)
     commands.add_parser("tier-list", help="show role and user mappings and superadmins")
+    service_create = commands.add_parser(
+        "service-create", help="create a web panel's credential and print its secret once"
+    )
+    service_create.add_argument("id", choices=SERVICE_IDS)
+    service_disable = commands.add_parser(
+        "service-disable", help="refuse a web panel's credential from now on"
+    )
+    service_disable.add_argument("id", choices=SERVICE_IDS)
     return parser
 
 
@@ -69,6 +80,40 @@ def _keys(store: KeyStore, args: argparse.Namespace) -> None:
     elif args.command == "key-retire":
         store.retire(args.kid)
         print(f"{args.kid} retired; it leaves the JWKS in 24 h")
+
+
+def _audit(
+    settings: Settings, clock: Callable[[], float], action: str, target: str, detail: str = ""
+) -> None:
+    AuditLog(settings.audit_dir, clock=clock).write(
+        actor_id="",
+        actor_name=getpass.getuser(),
+        via="cli",
+        claim_id="",
+        channel="",
+        action=action,
+        target=target,
+        result="ok",
+        detail=detail,
+    )
+
+
+def _services(settings: Settings, args: argparse.Namespace, clock: Callable[[], float]) -> None:
+    db = Database(settings.db_path)
+    db.open()
+    try:
+        store = ServiceStore(db, clock)
+        if args.command == "service-create":
+            secret = store.create(args.id)
+            _audit(settings, clock, "service.create", args.id)
+            print(f"{args.id} secret, shown only once; put it in that service's env file:")
+            print(secret)
+        else:
+            store.disable(args.id)
+            _audit(settings, clock, "service.disable", args.id)
+            print(f"{args.id} disabled")
+    finally:
+        db.close()
 
 
 def _tiers(settings: Settings, args: argparse.Namespace, clock: Callable[[], float]) -> None:
@@ -94,17 +139,7 @@ def _tiers(settings: Settings, args: argparse.Namespace, clock: Callable[[], flo
             clearer = store.clear_role if kind == "role" else store.clear_user
             old = clearer(key)
             detail = f"{old or 'unset'} -> unset"
-        AuditLog(settings.audit_dir, clock=clock).write(
-            actor_id="",
-            actor_name=getpass.getuser(),
-            via="cli",
-            claim_id="",
-            channel="",
-            action="permissions.change",
-            target=f"{kind}:{key}",
-            result="ok",
-            detail=detail,
-        )
+        _audit(settings, clock, "permissions.change", f"{kind}:{key}", detail)
         print(f"{kind} {key}: {detail}")
     finally:
         db.close()
@@ -121,9 +156,11 @@ def main(
     try:
         if args.command.startswith("key-"):
             _keys(KeyStore(settings.key_dir, clock=clock), args)
+        elif args.command.startswith("service-"):
+            _services(settings, args, clock)
         else:
             _tiers(settings, args, clock)
-    except KeyStoreError as exc:
+    except (KeyStoreError, ServiceError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0

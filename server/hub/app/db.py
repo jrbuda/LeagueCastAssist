@@ -6,7 +6,7 @@ import os
 import sqlite3
 import threading
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -90,6 +90,14 @@ CREATE TABLE IF NOT EXISTS claim_resources (
 );
 
 CREATE INDEX IF NOT EXISTS claim_resources_resource ON claim_resources(resource);
+
+-- Service credentials for the web panels (contract §8).
+CREATE TABLE IF NOT EXISTS services (
+    id            TEXT PRIMARY KEY,
+    secret_sha256 TEXT NOT NULL,
+    created_at    INTEGER NOT NULL,
+    disabled_at   INTEGER
+);
 """
 
 

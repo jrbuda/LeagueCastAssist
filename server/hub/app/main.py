@@ -18,6 +18,7 @@ Routes, all under ``/hub`` (Apache forwards the prefix unchanged)::
     PATCH /hub/claims/{id}           add or remove resources (contract §6.5)
     DELETE /hub/claims/{id}          release (contract §6.6)
     POST /hub/claims/{id}/force-release   admin only (contract §6.7)
+    /hub/svc/*                       the same for the web panels (contract §8)
 
 Nothing touches the filesystem until start-up (the lifespan), so importing this
 module in tests is safe.
@@ -38,7 +39,7 @@ import httpx
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from . import __version__, audit, auth, claims_api, errors
+from . import __version__, audit, auth, claims_api, errors, service_api
 from .claims import ClaimStore
 from .config import Settings
 from .db import Database
@@ -47,6 +48,7 @@ from .feed import ResourceFeed
 from .gate import Gate
 from .keys import KeyStore
 from .ratelimit import RateLimiter
+from .services import ServiceStore
 from .tiers import TierStore
 from .tokens import TokenService
 
@@ -100,6 +102,7 @@ def create_app(
     gate = Gate(discord, tiers, clock)
     tokens = TokenService(keystore, database, settings, clock)
     claim_store = ClaimStore(database, settings, audit_log, clock)
+    services = ServiceStore(database, clock)
     feed = ResourceFeed(claim_store.resources_doc)
     claim_store.on_change = feed.poke
 
@@ -157,6 +160,7 @@ def create_app(
     app.state.tokens = tokens
     app.state.claims = claim_store
     app.state.feed = feed
+    app.state.services = services
     errors.install(app)
 
     router = APIRouter(prefix="/hub")
@@ -205,6 +209,17 @@ def create_app(
             tokens=tokens,
             feed=feed,
             limiter=RateLimiter(60, 60.0, clock),
+            clock=clock,
+        )
+    )
+    app.include_router(
+        service_api.build_router(
+            store=claim_store,
+            services=services,
+            gate=gate,
+            feed=feed,
+            audit_log=audit_log,
+            limiter=RateLimiter(600, 60.0, clock),
             clock=clock,
         )
     )

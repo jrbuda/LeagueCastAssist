@@ -6,7 +6,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .discord_api import DiscordClient
+from .discord_api import DiscordClient, Member
 from .permissions import TIER_SCOPES
 from .tiers import TierStore
 
@@ -41,25 +41,31 @@ class Gate:
         self.tiers = tiers
         self.clock = clock
         self._lock = threading.Lock()
-        self._cache: dict[str, tuple[float, list[str] | None]] = {}
+        self._cache: dict[str, tuple[float, Member | None]] = {}
 
-    def _roles(self, user_id: str) -> list[str] | None:
+    def _member(self, user_id: str) -> Member | None:
         now = self.clock()
         with self._lock:
             hit = self._cache.get(user_id)
             if hit is not None and now - hit[0] < CACHE_SECONDS:
                 return hit[1]
-        roles = self.discord.member_roles(user_id)  # DiscordError propagates
+        member = self.discord.member(user_id)  # DiscordError propagates
         with self._lock:
-            self._cache[user_id] = (now, roles)
-        return roles
+            self._cache[user_id] = (now, member)
+        return member
+
+    def name_of(self, user_id: str) -> str:
+        """The user's name from the last lookup, or an empty string. Never calls Discord."""
+        with self._lock:
+            hit = self._cache.get(user_id)
+        return hit[1].name if hit is not None and hit[1] is not None else ""
 
     def check(self, user_id: str) -> Access:
         """Return the user's access or raise ``GateRefused``."""
-        roles = self._roles(user_id)
-        if roles is None:
+        member = self._member(user_id)
+        if member is None:
             raise GateRefused(NOT_MEMBER)
-        tier = self.tiers.resolve(user_id, roles)
+        tier = self.tiers.resolve(user_id, member.roles)
         if tier == "none":
             raise GateRefused(NO_TIER)
         return Access(tier=tier, scopes=TIER_SCOPES[tier])
