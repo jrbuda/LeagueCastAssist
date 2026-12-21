@@ -1,6 +1,6 @@
 # LCA integration contract
 
-**Status:** agreed (LeagueCastAssist#8). **Version:** 1.0.0.
+**Status:** agreed (LeagueCastAssist#8). **Version:** 1.1.0.
 
 This document is the single source of truth for how LeagueCastAssist (LCA), the LCA Hub,
 VoiceBots, the overlay relay and LeagueStream work together. Every integration issue is
@@ -239,6 +239,9 @@ LCA Admin page uses, or with `server/hub/manage.py` on the server:
 
 Rules:
 
+- **A tier belongs to one Discord server.** Every role and user row is stored with the server
+  it was set for, and the hub reads only the rows of the server it governs (§4.4). Someone
+  who is in two servers has no access in one because of a tier set in the other.
 - `roles`: Discord role id → tier.
 - `users`: Discord user id → tier (overrides roles).
 - A user with several roles gets the **highest** tier among them.
@@ -254,7 +257,9 @@ Changes take effect at the user's next token refresh (at most 10 minutes for acc
 The VoiceBots panel manages several Discord servers. The hub governs **one** of them: the
 server whose id is `HUB_GUILD_ID` in the panel's env file, which must equal the hub's
 `HUB_DISCORD_GUILD_ID`. Today that is Buda's Lounge, standing in for The Archives; switching
-to The Archives is an env change on both hosts, not a code change.
+to The Archives is an env change on both hosts, not a code change. The Archives is the only
+production server; the others are for testing. Tiers set while testing stay with the test
+server (§4.3), so The Archives starts with its own and nothing carries over.
 
 - On the hub-governed server, permissions and claims come from the hub only.
 - Every other server (for example Project Central, the test server) keeps the panel's own
@@ -338,13 +343,16 @@ Solo autostream runs on a node, so starting it needs **both** `autostream:<chann
   "resources": [
     {"id": "voicebots", "service": "voicebots", "available": true,
      "held_by": {"claim_id": "clm_…", "user_id": "1234…", "name": "BigBuda",
-                 "channel": "thearchiveslol", "expires_at": 1797800090}},
+                 "channel": "thearchiveslol", "via": "lca", "expires_at": 1797800090}},
     {"id": "overlay:thearchiveslol2", "service": "overlay", "available": true, "held_by": null}
   ],
   "nodes_stale_since": null,
   "server_time": 1797800000
 }
 ```
+
+`held_by.via` says where the claim was made: `lca`, or the service id for a web panel
+(`svc_voicebots`, `svc_leaguestream`; §8).
 
 `GET /hub/resources/events` streams the same document as Server-Sent Events whenever it
 changes (and every 15 s as a keep-alive). LCA and the web panels use it to show changes
