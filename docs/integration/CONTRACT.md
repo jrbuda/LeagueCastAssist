@@ -1,6 +1,6 @@
 # LCA integration contract
 
-**Status:** agreed (LeagueCastAssist#8). **Version:** 1.0.0.
+**Status:** agreed (LeagueCastAssist#8). **Version:** 1.1.0.
 
 This document is the single source of truth for how LeagueCastAssist (LCA), the LCA Hub,
 VoiceBots, the overlay relay and LeagueStream work together. Every integration issue is
@@ -338,13 +338,16 @@ Solo autostream runs on a node, so starting it needs **both** `autostream:<chann
   "resources": [
     {"id": "voicebots", "service": "voicebots", "available": true,
      "held_by": {"claim_id": "clm_…", "user_id": "1234…", "name": "BigBuda",
-                 "channel": "thearchiveslol", "expires_at": 1797800090}},
+                 "channel": "thearchiveslol", "via": "lca", "expires_at": 1797800090}},
     {"id": "overlay:thearchiveslol2", "service": "overlay", "available": true, "held_by": null}
   ],
   "nodes_stale_since": null,
   "server_time": 1797800000
 }
 ```
+
+`held_by.via` says where the claim was made: `lca`, or the service id for a web panel
+(`svc_voicebots`, `svc_leaguestream`; §8).
 
 `GET /hub/resources/events` streams the same document as Server-Sent Events whenever it
 changes (and every 15 s as a keep-alive). LCA and the web panels use it to show changes
