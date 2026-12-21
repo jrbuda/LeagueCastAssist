@@ -84,11 +84,11 @@ class DiscordClient:
         name = data.get("global_name") or data.get("username") or user_id
         return DiscordUser(id=user_id, name=str(name))
 
-    def member(self, user_id: str) -> Member | None:
-        """The user's name and role ids in the hub guild, or ``None`` if not a member."""
+    def member(self, user_id: str, guild_id: str) -> Member | None:
+        """The user's name and role ids in that server, or ``None`` if not a member."""
         try:
             resp = self.http.get(
-                f"{API}/guilds/{self.settings.discord_guild_id}/members/{user_id}",
+                f"{API}/guilds/{guild_id}/members/{user_id}",
                 headers={"Authorization": f"Bot {self.settings.discord_bot_token}"},
             )
         except httpx.HTTPError as exc:
@@ -101,6 +101,18 @@ class DiscordClient:
         user = data.get("user") or {}
         name = user.get("global_name") or user.get("username") or user_id
         return Member(name=str(name), roles=[str(role) for role in data.get("roles", [])])
+
+    def guild_name(self, guild_id: str) -> str:
+        try:
+            resp = self.http.get(
+                f"{API}/guilds/{guild_id}",
+                headers={"Authorization": f"Bot {self.settings.discord_bot_token}"},
+            )
+        except httpx.HTTPError as exc:
+            raise DiscordError(f"server lookup failed: {type(exc).__name__}") from None
+        if resp.status_code != 200:
+            raise DiscordError(f"server lookup returned {resp.status_code}")
+        return str(resp.json().get("name", ""))
 
     def guild_roles(self) -> list[dict[str, str]]:
         """The hub guild's roles, highest first, without ``@everyone``."""

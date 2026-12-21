@@ -59,7 +59,14 @@ class Settings:
         default_factory=lambda: _str("HUB_DISCORD_BOT_TOKEN", ""), repr=False
     )
     discord_guild_id: str = field(default_factory=lambda: _str("HUB_DISCORD_GUILD_ID", ""))
+    # The test servers (contract §4.4); discord_guild_id is The Archives.
+    test_guilds: tuple[str, ...] = field(default_factory=lambda: _list("HUB_TEST_GUILDS", ""))
     superadmins: tuple[str, ...] = field(default_factory=lambda: _list("HUB_SUPERADMINS", ""))
+
+    @property
+    def test_servers(self) -> tuple[str, ...]:
+        """``test_guilds`` without repeats. The Archives is never a test server."""
+        return tuple(g for g in dict.fromkeys(self.test_guilds) if g != self.discord_guild_id)
 
     @property
     def discord_configured(self) -> bool:

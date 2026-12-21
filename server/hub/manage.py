@@ -96,13 +96,19 @@ def _keys(store: KeyStore, args: argparse.Namespace) -> None:
 
 
 def _audit(
-    settings: Settings, clock: Callable[[], float], action: str, target: str, detail: str = ""
+    settings: Settings,
+    clock: Callable[[], float],
+    action: str,
+    target: str,
+    detail: str = "",
+    server: str = "",
 ) -> None:
     AuditLog(settings.audit_dir, clock=clock).write(
         actor_id="",
         actor_name=getpass.getuser(),
         via="cli",
         claim_id="",
+        server=server,
         channel="",
         action=action,
         target=target,
@@ -133,8 +139,8 @@ def _import(settings: Settings, args: argparse.Namespace, clock: Callable[[], fl
     grants = read_grants(args.path, args.guild)
     if settings.discord_guild_id and settings.discord_guild_id != args.guild:
         grants.warnings.append(
-            f"the hub governs guild {settings.discord_guild_id}; "
-            f"these tiers apply only once it governs {args.guild}"
+            f"tiers count only on {settings.discord_guild_id}, the hub's own server; "
+            f"these are stored for {args.guild} and give no access"
         )
     db = Database(settings.db_path)
     db.open()
@@ -161,7 +167,8 @@ def _import(settings: Settings, args: argparse.Namespace, clock: Callable[[], fl
                         clock,
                         "permissions.change",
                         f"{kind}:{key}",
-                        f"{detail} (guild {args.guild})",
+                        detail,
+                        args.guild,
                     )
                 print(f"{kind} {key}: {detail}")
                 written += 1
@@ -203,7 +210,8 @@ def _tiers(settings: Settings, args: argparse.Namespace, clock: Callable[[], flo
             clock,
             "permissions.change",
             f"{kind}:{key}",
-            f"{detail} (guild {store.guild_id})",
+            detail,
+            store.guild_id,
         )
         print(f"{kind} {key}: {detail}")
     finally:

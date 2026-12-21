@@ -39,6 +39,8 @@ class FakeMembers:
         self.calls += 1
         if self.fail:
             return httpx.Response(500)
+        if request.url.path.endswith(f"/guilds/{GUILD}"):
+            return httpx.Response(200, json={"name": "The Archives"})
         found = self.members.get(request.url.path.rsplit("/", 1)[1])
         if found is None:
             return httpx.Response(404)
@@ -175,6 +177,14 @@ def test_user_endpoint(hub, secret, members):
         "name": "Alice",
         "tier": "producer",
         "scopes": list(TIER_SCOPES["producer"]),
+        "servers": [
+            {
+                "id": GUILD,
+                "name": "The Archives",
+                "tier": "producer",
+                "scopes": list(TIER_SCOPES["producer"]),
+            }
+        ],
     }
     calls = members.calls
     hub.get(f"/hub/svc/user/{ALICE}", headers=svc(secret))

@@ -18,6 +18,7 @@ from .audit import AuditLog
 from .config import Settings
 from .db import Database
 from .errors import HubError
+from .permissions import SHARED_SCOPES
 from .tokens import RESOURCE_SERVICE, random_token
 
 CLAIM_TTL = 90
@@ -42,6 +43,7 @@ class Claim:
     id: str
     user_id: str
     name: str
+    server: str
     channel: str
     via: str
     created_at: int
@@ -58,6 +60,7 @@ class Claim:
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
+            "server": self.server,
             "channel": self.channel,
             "user_id": self.user_id,
             "name": self.name,
@@ -73,6 +76,7 @@ class Actor:
     user_id: str
     name: str
     scopes: tuple[str, ...]
+    server: str
     via: str = "lca"
 
 
@@ -120,6 +124,7 @@ class ClaimStore:
             "actor_name": actor.name if actor else claim.name,
             "via": actor.via if actor else claim.via,
             "claim_id": claim.id,
+            "server": claim.server,
             "channel": claim.channel,
             "action": action,
             "target": ",".join(claim.resources),
@@ -129,7 +134,7 @@ class ClaimStore:
 
     def _load(self, conn: sqlite3.Connection, where: str, args: tuple = ()) -> list[Claim]:
         rows = conn.execute(
-            "SELECT id, user_id, name, channel, via, created_at, renewed_at, renew_count, "
+            "SELECT id, user_id, name, server, channel, via, created_at, renewed_at, renew_count, "
             f"ended_at, end_reason FROM claims WHERE {where} ORDER BY created_at, id",
             args,
         ).fetchall()
@@ -187,13 +192,16 @@ class ClaimStore:
             )
 
     def _conflicts(
-        self, conn: sqlite3.Connection, resources: list[str], exclude: str | None
+        self, conn: sqlite3.Connection, server: str, resources: list[str], exclude: str | None
     ) -> list[dict[str, str]]:
+        """Each server has its own ``voicebots``; everything else exists once."""
         conflicts = []
         for claim in self._live(conn):
             if claim.id == exclude:
                 continue
             for resource in claim.resources:
+                if resource == "voicebots" and claim.server != server:
+                    continue
                 if resource in resources:
                     conflicts.append(
                         {"resource": resource, "name": claim.name, "channel": claim.channel}
@@ -219,6 +227,12 @@ class ClaimStore:
         return claim
 
     @staticmethod
+    def _same_server(claim: Claim, actor: Actor) -> None:
+        """The scopes in hand are for one server; they say nothing about another's claim."""
+        if claim.server != actor.server:
+            raise HubError(403, "not_permitted", "The claim is on another Discord server.")
+
+    @staticmethod
     def _clean(resources: list[str]) -> list[str]:
         return list(dict.fromkeys(r.strip() for r in resources if r.strip()))
 
@@ -234,7 +248,9 @@ class ClaimStore:
             self._expire_due(conn, records)
             self._check_resources(conn, channel, wanted, actor)
             mine = [
-                c for c in self._live(conn) if c.user_id == actor.user_id and c.channel == channel
+                c
+                for c in self._live(conn)
+                if (c.user_id, c.server, c.channel) == (actor.user_id, actor.server, channel)
             ]
             if mine:
                 raise HubError(
@@ -243,7 +259,7 @@ class ClaimStore:
                     f"You already hold a claim on {channel}.",
                     claim=mine[0].to_dict(),
                 )
-            conflicts = self._conflicts(conn, wanted, exclude=None)
+            conflicts = self._conflicts(conn, actor.server, wanted, exclude=None)
             if conflicts:
                 raise self._conflict_error(conflicts)
             now = int(self.clock())
@@ -251,6 +267,7 @@ class ClaimStore:
                 id="clm_" + random_token(16),
                 user_id=actor.user_id,
                 name=actor.name,
+                server=actor.server,
                 channel=channel,
                 via=actor.via,
                 created_at=now,
@@ -261,9 +278,9 @@ class ClaimStore:
                 resources=wanted,
             )
             conn.execute(
-                "INSERT INTO claims(id, user_id, name, channel, via, created_at, renewed_at) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?)",
-                (claim.id, claim.user_id, claim.name, channel, claim.via, now, now),
+                "INSERT INTO claims(id, user_id, name, server, channel, via, created_at, "
+                "renewed_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                (claim.id, claim.user_id, claim.name, claim.server, channel, claim.via, now, now),
             )
             conn.executemany(
                 "INSERT INTO claim_resources(claim_id, resource) VALUES(?, ?)",
@@ -276,27 +293,81 @@ class ClaimStore:
         with self._txn() as (conn, records):
             self._expire_due(conn, records)
             claim = self._held_by(conn, claim_id, actor)
-            claim.renewed_at = int(self.clock())
-            claim.renew_count += 1
-            conn.execute(
-                "UPDATE claims SET renewed_at = ?, renew_count = ? WHERE id = ?",
-                (claim.renewed_at, claim.renew_count, claim.id),
-            )
-            if claim.renew_count == 1 or claim.renew_count % 10 == 0:
-                records.append(
-                    self._record(claim, "claim.renew", actor, f"renew {claim.renew_count}")
+            self._same_server(claim, actor)
+            if self._lost_access(claim, actor.scopes):
+                self._end(conn, records, claim, actor)
+            else:
+                claim.renewed_at = int(self.clock())
+                claim.renew_count += 1
+                conn.execute(
+                    "UPDATE claims SET renewed_at = ?, renew_count = ? WHERE id = ?",
+                    (claim.renewed_at, claim.renew_count, claim.id),
                 )
+                if claim.renew_count == 1 or claim.renew_count % 10 == 0:
+                    records.append(
+                        self._record(claim, "claim.renew", actor, f"renew {claim.renew_count}")
+                    )
+        # Raised out here, because an error inside would roll the ending back.
+        if claim.ended_at is not None:
+            raise HubError(410, "claim_ended", f"The claim has ended ({claim.end_reason}).")
         return claim
+
+    def _lost_access(self, claim: Claim, scopes: tuple[str, ...]) -> bool:
+        """On a test server, whether the claim needs a scope the user no longer has."""
+        if claim.server == self.settings.discord_guild_id:
+            return False
+        return any(RESOURCE_SCOPE[kind_of(r)] not in scopes for r in claim.resources)
+
+    def _end(
+        self,
+        conn: sqlite3.Connection,
+        records: list[dict[str, Any]],
+        claim: Claim,
+        actor: Actor,
+    ) -> None:
+        claim.ended_at, claim.end_reason = int(self.clock()), "tester access removed"
+        conn.execute(
+            "UPDATE claims SET ended_at = ?, end_reason = ? WHERE id = ?",
+            (claim.ended_at, claim.end_reason, claim.id),
+        )
+        records.append(self._record(claim, "claim.force_release", actor, claim.end_reason))
+
+    def end_without_access(
+        self, actor: Actor, server: str, user_id: str, scopes: tuple[str, ...]
+    ) -> None:
+        """End the user's claims on a test server that need more than ``scopes``."""
+        with self._txn() as (conn, records):
+            self._expire_due(conn, records)
+            for claim in self._live(conn):
+                theirs = (claim.server, claim.user_id) == (server, user_id)
+                if theirs and self._lost_access(claim, scopes):
+                    self._end(conn, records, claim, actor)
+
+    def server_of(self, claim_id: str) -> str:
+        with self.db.lock:
+            row = self.db.conn.execute(
+                "SELECT server FROM claims WHERE id = ?", (claim_id,)
+            ).fetchone()
+        if row is None:
+            raise HubError(404, "not_found", "No such claim.")
+        return str(row["server"])
+
+    def visible_to_admins(self, claim: Claim) -> bool:
+        """The Archives' claims, and a tester's that holds something The Archives shares."""
+        return claim.server == self.settings.discord_guild_id or any(
+            RESOURCE_SCOPE[kind_of(r)] in SHARED_SCOPES for r in claim.resources
+        )
 
     def change(self, actor: Actor, claim_id: str, add: list[str], remove: list[str]) -> Claim:
         add, remove = self._clean(add), self._clean(remove)
         with self._txn() as (conn, records):
             self._expire_due(conn, records)
             claim = self._held_by(conn, claim_id, actor)
+            self._same_server(claim, actor)
             new_add = [r for r in add if r not in claim.resources]
             if new_add:
                 self._check_resources(conn, claim.channel, new_add, actor)
-                conflicts = self._conflicts(conn, new_add, exclude=claim.id)
+                conflicts = self._conflicts(conn, claim.server, new_add, exclude=claim.id)
                 if conflicts:
                     raise self._conflict_error(conflicts)
             kept = [r for r in claim.resources if r not in remove] + [
@@ -340,6 +411,9 @@ class ClaimStore:
             if not found:
                 raise HubError(404, "not_found", "No such claim.")
             claim = found[0]
+            superadmin = actor.user_id in self.settings.superadmins
+            if not superadmin and not self.visible_to_admins(claim):
+                raise HubError(404, "not_found", "No such claim.")
             if claim.ended_at is not None:
                 raise HubError(410, "claim_ended", f"The claim has ended ({claim.end_reason}).")
             conn.execute(
@@ -354,7 +428,10 @@ class ClaimStore:
             return self._live(conn)
 
     def resources_doc(self) -> dict[str, Any]:
-        """The ``GET /hub/resources`` document (contract §6.2)."""
+        """The ``GET /hub/resources`` document (contract §6.2), for every server.
+
+        ``for_server`` cuts it down to what a user of one server may see.
+        """
         with self._txn() as (conn, records):
             self._expire_due(conn, records)
             live = self._live(conn)
@@ -365,39 +442,49 @@ class ClaimStore:
             stale = conn.execute(
                 "SELECT value FROM meta WHERE key = 'nodes_stale_since'"
             ).fetchone()
-        holders = {r: c for c in live for r in c.resources}
-        ids = ["voicebots"]
-        ids += [f"overlay:{ch}" for ch in self.settings.channels]
+        holders = {r: c for c in live for r in c.resources if r != "voicebots"}
+        voicebots = {c.server: c for c in live if "voicebots" in c.resources}
+        rows = [
+            self._resource("voicebots", True, voicebots.get(server), server=server)
+            for server in (self.settings.discord_guild_id, *self.settings.test_servers)
+        ]
+        ids = [f"overlay:{ch}" for ch in self.settings.channels]
         ids += [f"autostream:{ch}" for ch in self.settings.channels]
         held_nodes = {r.split(":", 1)[1] for r in holders if r.startswith("pov-node:")}
         node_names = sorted({n for n, ok in nodes.items() if ok} | held_nodes)
         ids += [f"pov-node:{n}" for n in node_names]
-        resources = []
         for rid in ids:
-            holder = holders.get(rid)
             available = (
                 nodes.get(rid.split(":", 1)[1], False) if rid.startswith("pov-node:") else True
             )
-            resources.append(
-                {
-                    "id": rid,
-                    "service": RESOURCE_SERVICE[kind_of(rid)],
-                    "available": available,
-                    "held_by": None
-                    if holder is None
-                    else {
-                        "claim_id": holder.id,
-                        "user_id": holder.user_id,
-                        "name": holder.name,
-                        "channel": holder.channel,
-                        "via": holder.via,
-                        "expires_at": holder.expires_at,
-                    },
-                }
-            )
+            rows.append(self._resource(rid, available, holders.get(rid)))
         return {
             "channels": list(self.settings.channels),
-            "resources": resources,
+            "resources": rows,
             "nodes_stale_since": None if stale is None else int(stale["value"]),
             "server_time": int(self.clock()),
         }
+
+    @staticmethod
+    def _resource(rid: str, available: bool, holder: Claim | None, **extra: str) -> dict[str, Any]:
+        return {
+            "id": rid,
+            "service": RESOURCE_SERVICE[kind_of(rid)],
+            **extra,
+            "available": available,
+            "held_by": None
+            if holder is None
+            else {
+                "claim_id": holder.id,
+                "user_id": holder.user_id,
+                "name": holder.name,
+                "channel": holder.channel,
+                "via": holder.via,
+                "expires_at": holder.expires_at,
+            },
+        }
+
+
+def for_server(doc: dict[str, Any], server: str) -> dict[str, Any]:
+    """``doc`` without any trace of the other servers."""
+    return dict(doc, resources=[r for r in doc["resources"] if r.get("server", server) == server])

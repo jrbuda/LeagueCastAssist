@@ -89,9 +89,9 @@ def as_tier(client, tier: str, user_id: str = ROOT, name: str = "Root") -> dict[
 def changes(settings, guild=GUILD) -> list[tuple[str, str, str, str]]:
     """Tier changes; every one must name the guild it was made for."""
     return [
-        (a["actor_id"], a["via"], a["target"], a["detail"].removesuffix(f" (guild {guild})"))
+        (a["actor_id"], a["via"], a["target"], a["detail"])
         for a in audit_lines(settings)
-        if a["action"] == "permissions.change"
+        if a["action"] == "permissions.change" and a["server"] == guild
     ]
 
 
@@ -339,7 +339,7 @@ def test_import_errors(admin_settings, permissions_file, tmp_path, capsys):
     broken.write_text("[")
     assert run_import(admin_settings, broken) == 1
     assert run_import(admin_settings, permissions_file, "--dry-run", guild=OTHER_GUILD) == 0
-    assert f"warning: the hub governs guild {GUILD}" in capsys.readouterr().out
+    assert f"warning: tiers count only on {GUILD}" in capsys.readouterr().out
 
 
 # --- tiers belong to one guild ----------------------------------------------------
