@@ -128,6 +128,17 @@ class TelestratorSettings(BaseModel):
         return self
 
 
+class HubSettings(BaseModel):
+    """Integration hub sign-in. No token is ever stored here."""
+
+    base_url: str = "https://lca.budaslounge.com/hub"
+    # Finds the refresh token in Windows Credential Manager.
+    user_id: str | None = None
+    user_name: str | None = None
+    # Discord server last chosen, for people with more than one. None: the hub's default.
+    server: str | None = None
+
+
 class AppSettings(BaseModel):
     assets: AssetSettings = Field(default_factory=AssetSettings)
     polling: PollingSettings = Field(default_factory=PollingSettings)
@@ -137,6 +148,7 @@ class AppSettings(BaseModel):
     focus: FocusSettings = Field(default_factory=FocusSettings)
     catalog: CatalogSettings = Field(default_factory=CatalogSettings)
     telestrator: TelestratorSettings = Field(default_factory=TelestratorSettings)
+    hub: HubSettings = Field(default_factory=HubSettings)
     first_launch_complete: bool = False
     last_seen_version: str = ""
     player_name_overrides: dict[str, str] = Field(default_factory=dict)

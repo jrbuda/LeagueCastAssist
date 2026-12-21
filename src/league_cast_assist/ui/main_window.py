@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 from PySide6.QtCore import QThread, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -23,6 +24,8 @@ from PySide6.QtWidgets import (
 from league_cast_assist import __version__
 from league_cast_assist.config import AppSettings, load_settings, music_db_path, save_settings
 from league_cast_assist.data.game_activity import ActivityEvent, GameActivityTracker
+from league_cast_assist.hub.client import HubClient
+from league_cast_assist.hub.token_store import TokenStore
 from league_cast_assist.models import MatchState
 from league_cast_assist.music.library import MusicLibrary
 from league_cast_assist.music.paths import media_root
@@ -30,13 +33,14 @@ from league_cast_assist.music.playback import PlaybackEngine
 from league_cast_assist.resources import app_icon_path, seed_music_db_path
 from league_cast_assist.ui.debug_dialog import DebugSimulationDialog
 from league_cast_assist.ui.detachable_tabs import DetachableTabWidget, clamp_geometry
+from league_cast_assist.ui.hub_session import HubSession
 from league_cast_assist.ui.match_page import MatchPage
 from league_cast_assist.ui.media_download_dialog import MediaDownloadDialog
 from league_cast_assist.ui.music_page import MusicPage
 from league_cast_assist.ui.music_strip import MusicStrip
 from league_cast_assist.ui.now_playing_window import NowPlayingWindow
 from league_cast_assist.ui.onboarding import FirstLaunchDialog
-from league_cast_assist.ui.roles import RoleDialog, shows_match, shows_music
+from league_cast_assist.ui.roles import RoleDialog, shows_hub, shows_match, shows_music
 from league_cast_assist.ui.settings_dialog import SettingsDialog
 from league_cast_assist.ui.telestrator_page import TelestratorPage
 from league_cast_assist.ui.workers import (
@@ -116,6 +120,7 @@ class MainWindow(QMainWindow):
         if show_onboarding:
             self._show_first_launch_if_needed()
             self._ask_role_if_needed()
+        self._hub = self._build_hub_session()
         self._build_ui()
         self._apply_role()
         self._build_menu()
@@ -167,6 +172,8 @@ class MainWindow(QMainWindow):
 
         if start_worker:
             self._start_worker()
+            if shows_hub(self._settings.ui.role) and self._settings.hub.user_id:
+                self._hub.resume()
         if self._settings.updates.auto_check and is_frozen_app():
             QTimer.singleShot(2500, self._check_for_updates_auto)
         if show_onboarding and self._settings.last_seen_version != __version__:
@@ -359,6 +366,30 @@ class MainWindow(QMainWindow):
         self._refresh_button.setVisible(self._match_enabled())
         self._sync_overlay()
         self._sync_strip()
+
+    # ── integration hub ────────────────────────────────────────────────────
+    def _build_hub_session(self) -> HubSession:
+        hub = self._settings.hub
+        client = HubClient(
+            hub.base_url,
+            TokenStore(),
+            httpx.Client(timeout=10),
+            user_id=hub.user_id,
+            user_name=hub.user_name,
+            server=hub.server,
+        )
+        session = HubSession(client, self)
+        session.changed.connect(self._remember_hub_user)
+        return session
+
+    def _remember_hub_user(self) -> None:
+        if self._hub.busy:
+            return
+        client, hub = self._hub.client, self._settings.hub
+        now = (client.user_id, client.user_name, client.server)
+        if now != (hub.user_id, hub.user_name, hub.server):
+            hub.user_id, hub.user_name, hub.server = now
+            save_settings(self._settings)
 
     # ── workers ────────────────────────────────────────────────────────────
     def _start_worker(self) -> None:
@@ -751,11 +782,13 @@ class MainWindow(QMainWindow):
 
     # ── settings ───────────────────────────────────────────────────────────
     def open_settings(self) -> None:
-        dialog = SettingsDialog(self._settings, self._state, self)
+        dialog = SettingsDialog(self._settings, self._state, self, self._hub)
         if not dialog.exec():
             return
 
+        hub_settings = self._settings.hub  # may have changed while the dialog was open
         self._settings = dialog.settings
+        self._settings.hub = hub_settings
         save_settings(self._settings)
         self._telestrator_page.apply_settings(self._settings)
         self._match_page.set_hover_to_describe(self._settings.ui.hover_to_describe)
@@ -1162,11 +1195,14 @@ class MainWindow(QMainWindow):
                 self._update_check_thread,
                 self._update_download_thread,
                 self._release_notes_thread,
+                # Waited for: a refresh cut short would lose the new refresh token.
+                self._hub.worker,
             )
             if thread is not None and thread.isRunning()
         ]
 
     def _cancel_workers_for_close(self) -> None:
+        self._hub.cancel_sign_in()
         if self._debug_data_worker is not None:
             self._debug_data_worker.cancel()
         if self._debug_simulation_worker is not None:
