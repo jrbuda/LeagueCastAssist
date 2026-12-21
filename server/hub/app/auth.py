@@ -123,7 +123,7 @@ def build_router(
         if row is None or now >= row["expires_at"]:
             return pages.expired()
         if error or not code:
-            log.info("discord sign-in ended with an error: %s", error[:64] or "no code")
+            log.info("discord sign-in ended with an error: %r", error[:64] or "no code")
             return pages.discord_error()
         try:
             user = discord.user_from_code(code)
@@ -181,7 +181,11 @@ def build_router(
     @auth.post("/refresh")
     def refresh(body: RefreshRequest) -> JSONResponse:
         try:
-            row = tokens.use_refresh(body.refresh_token)
+            row = tokens.check_refresh(body.refresh_token)
+            # The gate runs before rotation: if it refuses or Discord is down, the
+            # client's retry with the same token must not look like reuse.
+            access = _gate_or_raise(row.user_id, row.user_name, "auth.refresh")
+            tokens.rotate_refresh(row)
         except RefreshReused as reused:
             log.warning("refresh token reuse for %s; family revoked", reused.row.user_id)
             audit_auth(
@@ -192,7 +196,6 @@ def build_router(
                 "family revoked",
             )
             raise HubError(401, "token_invalid", "The refresh token is not valid.") from None
-        access = _gate_or_raise(row.user_id, row.user_name, "auth.refresh")
         pair = tokens.pair(row.user_id, row.user_name, access.tier, access.scopes, row.family_id)
         audit_auth("auth.refresh", row.user_id, row.user_name, "ok", access.tier)
         return JSONResponse(pair, headers={"Cache-Control": "no-store"})
