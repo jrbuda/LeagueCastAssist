@@ -1,0 +1,37 @@
+"""Scopes and tiers (contract §4.1, §4.2)."""
+
+from __future__ import annotations
+
+ALL_SCOPES: tuple[str, ...] = (
+    "hub:claim",
+    "hub:admin",
+    "voicebots:view",
+    "voicebots:start",
+    "voicebots:stop",
+    "voicebots:mute",
+    "voicebots:delay",
+    "voicebots:reset",
+    "voicebots:channels",
+    "voicebots:admin",
+    "overlay:view",
+    "overlay:publish",
+    "leaguestream:view",
+    "leaguestream:solo",
+    "leaguestream:pov",
+    "media:read",
+)
+
+TIERS: tuple[str, ...] = ("none", "viewer", "producer", "admin")
+TIER_RANK = {tier: rank for rank, tier in enumerate(TIERS)}
+
+TIER_SCOPES: dict[str, tuple[str, ...]] = {
+    "none": (),
+    "viewer": tuple(s for s in ALL_SCOPES if s.endswith(":view") or s == "media:read"),
+    "producer": tuple(s for s in ALL_SCOPES if s not in ("hub:admin", "voicebots:admin")),
+    "admin": ALL_SCOPES,
+}
+
+
+def highest(tiers: list[str]) -> str:
+    """The highest of ``tiers``, or ``none`` for an empty list."""
+    return max(tiers, key=TIER_RANK.__getitem__, default="none")

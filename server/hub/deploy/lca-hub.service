@@ -8,7 +8,7 @@ Type=simple
 User=bots
 WorkingDirectory=/home/bots/LeagueCastAssistServer/hub
 EnvironmentFile=/etc/lca-hub.env
-ExecStart=/home/bots/LeagueCastAssistServer/hub/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 38060
+ExecStart=/home/bots/LeagueCastAssistServer/hub/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 38060 --no-access-log
 Restart=on-failure
 RestartSec=3
 

@@ -44,3 +44,31 @@ class Settings:
     )
     host: str = field(default_factory=lambda: _str("HUB_HOST", "127.0.0.1"))
     port: int = field(default_factory=lambda: _int("HUB_PORT", 38060))
+
+    # -- Discord (contract §2). Secrets have no default; set them in the env file.
+    discord_client_id: str = field(default_factory=lambda: _str("HUB_DISCORD_CLIENT_ID", ""))
+    discord_client_secret: str = field(
+        default_factory=lambda: _str("HUB_DISCORD_CLIENT_SECRET", ""), repr=False
+    )
+    discord_redirect_uri: str = field(
+        default_factory=lambda: _str(
+            "HUB_DISCORD_REDIRECT_URI", "https://lca.budaslounge.com/hub/auth/discord/callback"
+        )
+    )
+    discord_bot_token: str = field(
+        default_factory=lambda: _str("HUB_DISCORD_BOT_TOKEN", ""), repr=False
+    )
+    discord_guild_id: str = field(default_factory=lambda: _str("HUB_DISCORD_GUILD_ID", ""))
+    superadmins: tuple[str, ...] = field(default_factory=lambda: _list("HUB_SUPERADMINS", ""))
+
+    @property
+    def discord_configured(self) -> bool:
+        return all(
+            (
+                self.discord_client_id,
+                self.discord_client_secret,
+                self.discord_redirect_uri,
+                self.discord_bot_token,
+                self.discord_guild_id,
+            )
+        )
