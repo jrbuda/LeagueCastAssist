@@ -5,6 +5,12 @@ Routes, all under ``/hub`` (Apache forwards the prefix unchanged)::
     GET /hub/health                  liveness and the active key id
     GET /hub/.well-known/jwks.json   public signing keys (contract §3.1)
     GET /hub/channels                configured Twitch channels (contract §5.1)
+    GET /hub/auth/start              begin Discord sign-in for LCA (contract §2.1)
+    GET /hub/auth/discord/callback   Discord returns here
+    POST /hub/auth/token             first token pair (contract §3.4)
+    POST /hub/auth/refresh           rotate the refresh token, new pair
+    POST /hub/auth/revoke            sign out one sign-in (family)
+    GET /hub/me                      the signed-in user (access token)
 
 Nothing touches the filesystem until start-up (the lifespan), so importing this
 module in tests is safe.
@@ -21,13 +27,19 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from logging.handlers import TimedRotatingFileHandler
 
+import httpx
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from . import __version__, audit, errors
+from . import __version__, audit, auth, errors
 from .config import Settings
 from .db import Database
+from .discord_api import DiscordClient
+from .gate import Gate
 from .keys import KeyStore
+from .ratelimit import RateLimiter
+from .tiers import TierStore
+from .tokens import TokenService
 
 log = logging.getLogger("lca.hub")
 
@@ -63,12 +75,21 @@ async def _prune_daily(audit_log: audit.AuditLog) -> None:
 
 
 def create_app(
-    settings: Settings | None = None, *, clock: Callable[[], float] = time.time
+    settings: Settings | None = None,
+    *,
+    clock: Callable[[], float] = time.time,
+    discord_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
+    """Build the app. ``discord_transport`` replaces the network in tests."""
     settings = settings or Settings()
     keystore = KeyStore(settings.key_dir, clock=clock)
     audit_log = audit.AuditLog(settings.audit_dir, clock=clock)
     database = Database(settings.db_path)
+    http = httpx.Client(timeout=10.0, transport=discord_transport)
+    discord = DiscordClient(settings, http)
+    tiers = TierStore(database, settings, clock)
+    gate = Gate(discord, tiers, clock)
+    tokens = TokenService(keystore, database, settings, clock)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -97,6 +118,7 @@ def create_app(
                     await pruner
         finally:
             database.close()
+            http.close()
             log.removeHandler(handler)
             handler.close()
 
@@ -112,6 +134,9 @@ def create_app(
     app.state.keys = keystore
     app.state.audit = audit_log
     app.state.db = database
+    app.state.tiers = tiers
+    app.state.gate = gate
+    app.state.tokens = tokens
     errors.install(app)
 
     router = APIRouter(prefix="/hub")
@@ -142,6 +167,18 @@ def create_app(
         return JSONResponse({"channels": list(request.app.state.settings.channels)})
 
     app.include_router(router)
+    app.include_router(
+        auth.build_router(
+            settings=settings,
+            db=database,
+            discord=discord,
+            gate=gate,
+            tokens=tokens,
+            audit_log=audit_log,
+            limiter=RateLimiter(10, 60.0, clock),
+            clock=clock,
+        )
+    )
     return app
 
 

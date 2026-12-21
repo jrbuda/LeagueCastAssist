@@ -3,6 +3,11 @@
     .venv/bin/python manage.py key-create
     .venv/bin/python manage.py key-activate <kid>
     .venv/bin/python manage.py key-retire <kid>
+    .venv/bin/python manage.py tier-set --role <id> <tier>
+    .venv/bin/python manage.py tier-set --user <id> <tier>
+    .venv/bin/python manage.py tier-clear --role <id>
+    .venv/bin/python manage.py tier-clear --user <id>
+    .venv/bin/python manage.py tier-list
 
 Settings come from the same environment as the service (``/etc/lca-hub.env``).
 """
@@ -10,14 +15,32 @@ Settings come from the same environment as the service (``/etc/lca-hub.env``).
 from __future__ import annotations
 
 import argparse
+import getpass
 import sys
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 
+from app.audit import AuditLog
 from app.config import Settings
+from app.db import Database
 from app.keys import KeyStore, KeyStoreError
+from app.permissions import TIERS
+from app.tiers import TierStore
 
 
-def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None) -> int:
+def _discord_id(value: str) -> str:
+    if not (value.isdigit() and 15 <= len(value) <= 21):
+        raise argparse.ArgumentTypeError(f"{value!r} is not a Discord id")
+    return value
+
+
+def _target(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--role", type=_discord_id, help="Discord role id")
+    group.add_argument("--user", type=_discord_id, help="Discord user id")
+
+
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="manage.py", description="LCA Hub maintenance")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("key-create", help="publish a new signing key (not active yet)")
@@ -27,19 +50,79 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
     activate.add_argument("kid")
     retire = commands.add_parser("key-retire", help="stop publishing a key after 24 h")
     retire.add_argument("kid")
-    args = parser.parse_args(argv)
+    tier_set = commands.add_parser("tier-set", help="map a role or user to a tier")
+    _target(tier_set)
+    tier_set.add_argument("tier", choices=TIERS)
+    tier_clear = commands.add_parser("tier-clear", help="remove a role or user mapping")
+    _target(tier_clear)
+    commands.add_parser("tier-list", help="show role and user mappings and superadmins")
+    return parser
 
-    store = KeyStore((settings or Settings()).key_dir)
+
+def _keys(store: KeyStore, args: argparse.Namespace) -> None:
+    if args.command == "key-create":
+        kid = store.create_key()
+        print(f"published {kid}; it may be activated after 24 h")
+    elif args.command == "key-activate":
+        store.activate(args.kid)
+        print(f"{args.kid} is now the active signing key")
+    elif args.command == "key-retire":
+        store.retire(args.kid)
+        print(f"{args.kid} retired; it leaves the JWKS in 24 h")
+
+
+def _tiers(settings: Settings, args: argparse.Namespace, clock: Callable[[], float]) -> None:
+    db = Database(settings.db_path)
+    db.open()
     try:
-        if args.command == "key-create":
-            kid = store.create_key()
-            print(f"published {kid}; it may be activated after 24 h")
-        elif args.command == "key-activate":
-            store.activate(args.kid)
-            print(f"{args.kid} is now the active signing key")
-        elif args.command == "key-retire":
-            store.retire(args.kid)
-            print(f"{args.kid} retired; it leaves the JWKS in 24 h")
+        store = TierStore(db, settings, clock)
+        if args.command == "tier-list":
+            listing = store.list()
+            for row in listing["roles"]:
+                print(f"role {row['id']}: {row['tier']}")
+            for row in listing["users"]:
+                print(f"user {row['id']}: {row['tier']}")
+            for user_id in settings.superadmins:
+                print(f"superadmin {user_id}: admin")
+            return
+        kind, key = ("role", args.role) if args.role else ("user", args.user)
+        if args.command == "tier-set":
+            setter = store.set_role if kind == "role" else store.set_user
+            old = setter(key, args.tier)
+            detail = f"{old or 'unset'} -> {args.tier}"
+        else:
+            clearer = store.clear_role if kind == "role" else store.clear_user
+            old = clearer(key)
+            detail = f"{old or 'unset'} -> unset"
+        AuditLog(settings.audit_dir, clock=clock).write(
+            actor_id="",
+            actor_name=getpass.getuser(),
+            via="cli",
+            claim_id="",
+            channel="",
+            action="permissions.change",
+            target=f"{kind}:{key}",
+            result="ok",
+            detail=detail,
+        )
+        print(f"{kind} {key}: {detail}")
+    finally:
+        db.close()
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    settings: Settings | None = None,
+    clock: Callable[[], float] = time.time,
+) -> int:
+    args = _parser().parse_args(argv)
+    settings = settings or Settings()
+    try:
+        if args.command.startswith("key-"):
+            _keys(KeyStore(settings.key_dir, clock=clock), args)
+        else:
+            _tiers(settings, args, clock)
     except KeyStoreError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

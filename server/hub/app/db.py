@@ -6,13 +6,59 @@ import os
 import sqlite3
 import threading
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+-- Tier mapping (contract §4.3).
+CREATE TABLE IF NOT EXISTS role_tiers (
+    role_id    TEXT PRIMARY KEY,
+    tier       TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_tiers (
+    user_id    TEXT PRIMARY KEY,
+    tier       TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+-- /hub/auth/start until Discord calls back (10 min).
+CREATE TABLE IF NOT EXISTS auth_pending (
+    state          TEXT PRIMARY KEY,
+    redirect_port  INTEGER NOT NULL,
+    code_challenge TEXT NOT NULL,
+    lca_state      TEXT NOT NULL,
+    expires_at     INTEGER NOT NULL
+);
+
+-- One-time auth codes for LCA, stored as SHA-256 (60 s, single use).
+CREATE TABLE IF NOT EXISTS auth_codes (
+    code_hash      TEXT PRIMARY KEY,
+    user_id        TEXT NOT NULL,
+    user_name      TEXT NOT NULL,
+    code_challenge TEXT NOT NULL,
+    expires_at     INTEGER NOT NULL,
+    used_at        INTEGER
+);
+
+-- Refresh tokens, stored as SHA-256 (contract §3.4).
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+    token_hash TEXT PRIMARY KEY,
+    family_id  TEXT NOT NULL,
+    user_id    TEXT NOT NULL,
+    user_name  TEXT NOT NULL,
+    issued_at  INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    rotated_at INTEGER,
+    revoked_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS refresh_tokens_family ON refresh_tokens(family_id);
 """
 
 
