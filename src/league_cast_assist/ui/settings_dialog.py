@@ -33,8 +33,9 @@ from league_cast_assist.ui.comms import (
     DISPLAY_MODES,
     POPUP_CORNERS,
 )
+from league_cast_assist.ui.hub_session import HubSession
 from league_cast_assist.ui.media_download_dialog import MediaDownloadDialog
-from league_cast_assist.ui.roles import RoleButtons
+from league_cast_assist.ui.roles import RoleButtons, shows_hub
 from league_cast_assist.ui.workers import (
     StaticDataDownloadWorker,
     start_static_data_download_worker,
@@ -42,7 +43,13 @@ from league_cast_assist.ui.workers import (
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, settings: AppSettings, state: MatchState, parent=None) -> None:  # noqa: ANN001
+    def __init__(
+        self,
+        settings: AppSettings,
+        state: MatchState,
+        parent=None,  # noqa: ANN001
+        hub: HubSession | None = None,
+    ) -> None:
         super().__init__(parent)
         self.settings = settings.model_copy(deep=True)
         self._media_changed = False
@@ -61,6 +68,17 @@ class SettingsDialog(QDialog):
         self._tabs.addTab(self._build_focus_tab(), "Focus")
         self._tabs.addTab(self._build_telestrator_tab(), "Telestrator")
         self._tabs.addTab(self._build_catalog_tab(), "Media Server")
+        self._hub = hub
+        if hub is not None:
+            self._hub_tab = self._build_hub_tab()
+            self._tabs.addTab(self._hub_tab, "Hub")
+            self._role_buttons.role_changed.connect(self._show_hub_tab)
+            self._show_hub_tab()
+            hub.changed.connect(self._refresh_hub)
+            # A sign-in waiting for the browser has no way to be cancelled once this closes.
+            self.finished.connect(hub.cancel_sign_in)
+            self.finished.connect(lambda: hub.changed.disconnect(self._refresh_hub))
+            self._refresh_hub()
         layout.addWidget(self._tabs, 1)
 
         buttons = QDialogButtonBox(
@@ -495,6 +513,92 @@ class SettingsDialog(QDialog):
         layout.addWidget(self._media_status)
         layout.addStretch(1)
         return page
+
+    # ── Hub ────────────────────────────────────────────────────────────────
+    def _build_hub_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setSpacing(8)
+
+        row = QHBoxLayout()
+        self._hub_status = QLabel()
+        self._hub_status.setTextFormat(Qt.TextFormat.PlainText)
+        row.addWidget(self._hub_status, 1)
+        self._hub_button = QPushButton()
+        self._hub_button.setAutoDefault(False)
+        self._hub_button.clicked.connect(self._hub_clicked)
+        row.addWidget(self._hub_button)
+        layout.addLayout(row)
+
+        self._hub_server_row = QWidget()
+        server_layout = QFormLayout(self._hub_server_row)
+        server_layout.setContentsMargins(0, 0, 0, 0)
+        self._hub_server = QComboBox()
+        self._hub_server.activated.connect(self._hub_server_picked)
+        server_layout.addRow("Server", self._hub_server)
+        layout.addWidget(self._hub_server_row)
+
+        self._hub_error = QLabel()
+        self._hub_error.setTextFormat(Qt.TextFormat.PlainText)
+        self._hub_error.setWordWrap(True)
+        layout.addWidget(self._hub_error)
+
+        note = QLabel("Signing in and out takes effect right away, without pressing OK.")
+        note.setObjectName("Muted")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch(1)
+        return page
+
+    def _show_hub_tab(self) -> None:
+        visible = shows_hub(self._role_buttons.role())
+        self._tabs.setTabVisible(self._tabs.indexOf(self._hub_tab), visible)
+
+    def _refresh_hub(self) -> None:
+        hub = self._hub
+        if hub is None:
+            return
+        client = hub.client
+        if hub.signing_in:
+            self._hub_status.setText("Finish signing in in your browser…")
+            self._hub_button.setText("Cancel")
+        elif client.signed_in:
+            self._hub_status.setText(f"Signed in as {client.user_name or client.user_id}")
+            self._hub_button.setText("Sign out")
+        else:
+            self._hub_status.setText("Not signed in")
+            self._hub_button.setText("Sign in")
+        self._hub_button.setEnabled(hub.signing_in or not hub.busy)
+        self._hub_error.setText(hub.error)
+        self._hub_error.setVisible(bool(hub.error))
+
+        # Most people have one server and must not learn that others exist.
+        user = client.user
+        servers = client.servers
+        self._hub_server.clear()
+        if user is not None and len(servers) > 1:
+            for server in servers:
+                self._hub_server.addItem(server.name, server.id)
+            self._hub_server.setCurrentIndex(self._hub_server.findData(user.server))
+        self._hub_server.setEnabled(not hub.busy)
+        self._hub_server_row.setVisible(self._hub_server.count() > 0)
+
+    def _hub_clicked(self) -> None:
+        hub = self._hub
+        if hub is None:
+            return
+        if hub.signing_in:
+            hub.cancel_sign_in()
+        elif hub.client.signed_in:
+            hub.sign_out()
+        else:
+            hub.sign_in()
+
+    def _hub_server_picked(self, _index: int) -> None:
+        user = self._hub.client.user if self._hub is not None else None
+        picked = self._hub_server.currentData()
+        if user is not None and picked != user.server:
+            self._hub.switch_server(picked)
 
     def _request_sync_now(self) -> None:
         """Close with the settings saved and let the shell start the sync."""

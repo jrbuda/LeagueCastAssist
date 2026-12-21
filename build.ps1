@@ -55,7 +55,8 @@ $mainArgs = @(
     "--add-data", "megaphone-icon.png;.",
     "--add-data", "dist/updater.exe;.",
     "--add-data", "src/league_cast_assist/music/seed/music.db;.",
-    "--add-data", "src/league_cast_assist/telestrator/pages;league_cast_assist/telestrator/pages"
+    "--add-data", "src/league_cast_assist/telestrator/pages;league_cast_assist/telestrator/pages",
+    "--hidden-import", "keyring.backends.Windows"
 )
 
 if (-not $DebugBuild) {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -30,8 +31,14 @@ def shows_music(role: Role | None) -> bool:
     return role != "caster"
 
 
+def shows_hub(role: Role | None) -> bool:
+    return role in ("producer", "both")
+
+
 class RoleButtons(QWidget):
     """Three radio buttons, shared by the first-run prompt and Settings."""
+
+    role_changed = Signal()
 
     def __init__(self, role: Role | None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -43,6 +50,7 @@ class RoleButtons(QWidget):
             button.setChecked(key == (role or "both"))
             layout.addWidget(button)
             self._buttons[key] = button
+            button.toggled.connect(lambda on: self.role_changed.emit() if on else None)
 
     def role(self) -> Role:
         for key, button in self._buttons.items():
