@@ -239,6 +239,9 @@ LCA Admin page uses, or with `server/hub/manage.py` on the server:
 
 Rules:
 
+- **A tier belongs to one Discord server.** Every role and user row is stored with the server
+  it was set for, and the hub reads only the rows of the server it governs (§4.4). Someone
+  who is in two servers has no access in one because of a tier set in the other.
 - `roles`: Discord role id → tier.
 - `users`: Discord user id → tier (overrides roles).
 - A user with several roles gets the **highest** tier among them.
@@ -254,7 +257,9 @@ Changes take effect at the user's next token refresh (at most 10 minutes for acc
 The VoiceBots panel manages several Discord servers. The hub governs **one** of them: the
 server whose id is `HUB_GUILD_ID` in the panel's env file, which must equal the hub's
 `HUB_DISCORD_GUILD_ID`. Today that is Buda's Lounge, standing in for The Archives; switching
-to The Archives is an env change on both hosts, not a code change.
+to The Archives is an env change on both hosts, not a code change. The Archives is the only
+production server; the others are for testing. Tiers set while testing stay with the test
+server (§4.3), so The Archives starts with its own and nothing carries over.
 
 - On the hub-governed server, permissions and claims come from the hub only.
 - Every other server (for example Project Central, the test server) keeps the panel's own
