@@ -1,6 +1,6 @@
 # LCA integration contract
 
-**Status:** agreed (LeagueCastAssist#8). **Version:** 1.1.0.
+**Status:** agreed (LeagueCastAssist#8). **Version:** 1.2.0.
 
 This document is the single source of truth for how LeagueCastAssist (LCA), the LCA Hub,
 VoiceBots, the overlay relay and LeagueStream work together. Every integration issue is
@@ -71,18 +71,22 @@ For permissions and claims they ask the hub on the user's behalf (§8).
 
 ### 2.3 The gate
 
-A user may sign in only if **all** hold:
+A user may sign in only if they have access to at least one Discord server:
 
-- member of The Archives guild (`HUB_DISCORD_GUILD_ID`);
-- resolves to a tier other than `none` under §4.
+- **The Archives** (`HUB_DISCORD_GUILD_ID`): a member who resolves to a tier other than `none`
+  under §4.3; or
+- **a test server** (§4.4): a member whom a superadmin has made a tester there.
 
 Membership and roles are read by the hub's own Discord bot (`HUB_DISCORD_BOT_TOKEN`, the bot
-of the hub's Discord application, added to the guild with no permissions) with
+of the hub's Discord application, added to each server with no permissions) with
 `GET /guilds/{guild}/members/{user}`. `404` means not a member. Results are cached for 60 s.
 
 Refusals show a page naming the reason (`not a member of The Archives`,
-`no LCA access for your roles`). The gate is re-evaluated on every refresh (§3.4); a user who
-loses the role loses access at their next refresh.
+`no LCA access for your roles`); they never mention test servers. The gate is re-evaluated on
+every refresh (§3.4); a user who loses the role loses access at their next refresh.
+
+Every session acts on **one server at a time**: The Archives if the user has access there,
+else their first test server. Only a user with access to more than one can switch (§3.4).
 
 ---
 
@@ -110,6 +114,7 @@ routes on services.
   "sub": "123456789012345678",
   "name": "BigBuda",
   "aud": ["hub", "voicebots", "overlay", "leaguestream", "media"],
+  "server": "1439433626721976454",
   "tier": "producer",
   "scopes": ["voicebots:view", "voicebots:start", "…"],
   "iat": 1797800000, "nbf": 1797800000, "exp": 1797800600,
@@ -120,7 +125,8 @@ routes on services.
 
 - `sub` is the Discord user id as a string.
 - Lifetime **10 minutes**.
-- `scopes` is the full list from §4 for this user at the moment of issue.
+- `server` is the Discord server this token acts on. `tier` and `scopes` are the user's on
+  **that server only**, from §4, at the moment of issue.
 
 ### 3.3 Claim token
 
@@ -134,6 +140,7 @@ action** on a service. One claim token per service that the claim touches.
   "name": "BigBuda",
   "aud": "voicebots",
   "claim_id": "clm_base64url16",
+  "server": "1439433626721976454",
   "channel": "thearchiveslol",
   "resources": ["voicebots"],
   "scopes": ["voicebots:start", "voicebots:stop", "…"],
@@ -156,15 +163,22 @@ action** on a service. One claim token per service that the claim touches.
 {
   "access_token": "…", "access_expires_at": 1797800600,
   "refresh_token": "rt_…", "refresh_expires_at": 1799009600,
-  "user": {"id": "1234…", "name": "BigBuda", "tier": "producer", "scopes": ["…"]}
+  "user": {"id": "1234…", "name": "BigBuda", "server": "1439…", "tier": "producer",
+           "scopes": ["…"], "servers": [{"id": "1439…", "name": "The Archives"}]}
 }
 ```
+
+- `servers` lists every server this user has access to, The Archives first. LCA shows a server
+  choice only when there is more than one, so nobody else learns that test servers exist.
 
 - Refresh token: opaque, 32 random bytes, base64url, prefix `rt_`. Stored by the hub as
   SHA-256 only. Lifetime **14 days**. **Rotated on every use**: the old one is dead.
 - **Reuse detection:** presenting an already-rotated refresh token revokes every refresh
   token in that sign-in (the "family") and records `token.reuse_detected` in the audit log.
-- `POST /hub/auth/refresh` `{"refresh_token":"rt_…"}`. Re-runs the gate (§2.3).
+- `POST /hub/auth/refresh` `{"refresh_token":"rt_…","server":"1439…"}`. Re-runs the gate
+  (§2.3). `server` is optional and is how a user switches; without it the default server
+  applies. A server the user has no access to → `403 not_permitted`, and the refresh token
+  stays valid. LCA releases its claims before it switches.
 - `POST /hub/auth/revoke` `{"refresh_token":"rt_…"}` signs out that family. Always `200`.
 - LCA refreshes the access token when it has less than 120 s left.
 - LCA stores the refresh token **only** in Windows Credential Manager (Python `keyring`,
@@ -183,6 +197,8 @@ action** on a service. One claim token per service that the claim touches.
 5. For a state-changing route: `typ` must be `claim` → else `403 claim_required`.
    The route's resource must be in `resources` → else `409 not_claimed`.
    The route's scope must be in `scopes` → else `403 not_permitted`.
+   VoiceBots also requires the request's Discord server to equal the token's `server`, on
+   read-only routes too → else `403 not_permitted`.
 6. Record the action in the service's audit log (§10) with `sub`, `name`, `claim_id`.
 
 Services do **not** call the hub per request. They only fetch the JWKS (§3.1) and, for web
@@ -234,38 +250,55 @@ LCA Admin page uses, or with `server/hub/manage.py` on the server:
 - `PUT /hub/admin/tiers/roles/{role_id}` / `PUT /hub/admin/tiers/users/{user_id}` with `{"tier": "viewer"}`
 - `DELETE /hub/admin/tiers/roles/{role_id}` / `DELETE /hub/admin/tiers/users/{user_id}`
 - `GET /hub/admin/roles` → the guild's roles `[{"id","name"}]`, read by the bot
-- `GET /hub/admin/claims` → every live claim, for force-release
+- `GET /hub/admin/claims` → `{"claims": [...]}`: every live claim on The Archives, plus any
+  tester's claim that holds a shared resource (§5.2), for force-release
 - Every change is audited as `permissions.change`.
 
 Rules:
 
-- **A tier belongs to one Discord server.** Every role and user row is stored with the server
-  it was set for, and the hub reads only the rows of the server it governs (§4.4). Someone
-  who is in two servers has no access in one because of a tier set in the other.
+- **These tiers are for The Archives only.** Every role and user row is stored with the server
+  it was set for. Someone who is in two servers has no access in one because of a tier set in
+  the other. Access to a test server comes from §4.4 and nothing else.
 - `roles`: Discord role id → tier.
 - `users`: Discord user id → tier (overrides roles).
 - A user with several roles gets the **highest** tier among them.
 - `superadmins`: Discord user ids in the hub config file (`HUB_SUPERADMINS`), always `admin`,
-  cannot be changed from the board. This is the lock-out escape hatch.
+  cannot be changed from the board. This is the lock-out escape hatch. They have the
+  `admin` tier on every server.
 - Default for anyone not listed: `none`.
 
 Changes take effect at the user's next token refresh (at most 10 minutes for access tokens,
 60 s for claim tokens).
 
-### 4.4 Where the hub's permissions apply in VoiceBots
+### 4.4 Servers and testers
 
-The VoiceBots panel manages several Discord servers. The hub governs **one** of them: the
-server whose id is `HUB_GUILD_ID` in the panel's env file, which must equal the hub's
-`HUB_DISCORD_GUILD_ID`. Today that is Buda's Lounge, standing in for The Archives; switching
-to The Archives is an env change on both hosts, not a code change. The Archives is the only
-production server; the others are for testing. Tiers set while testing stay with the test
-server (§4.3), so The Archives starts with its own and nothing carries over.
+The Archives is the only production server. Project Central and Buda's Lounge are **test
+servers**, listed in the hub's env file (`HUB_TEST_GUILDS`, Discord server ids). By default
+every user has access to The Archives only, and nothing shows them that test servers exist.
 
-- On the hub-governed server, permissions and claims come from the hub only.
-- Every other server (for example Project Central, the test server) keeps the panel's own
-  `permissions.json`, `claims.json` and `superadmins.json`, unchanged.
-- Hub tokens act only on the hub-governed server. A bearer request naming another server is
-  refused with `403 not_permitted`.
+A **superadmin** may make a user a **tester** on a test server. Nobody else can, not even an
+`admin`, and no Discord role or tier gives access to a test server.
+
+- A tester must be a member of that test server. Being a tester gives nothing on The Archives
+  or on another test server.
+- A tester has the `producer` scopes on that server **without** `overlay:publish`,
+  `leaguestream:solo` and `leaguestream:pov`: overlays, AutoStream and the POV nodes are shared
+  with real broadcasts. A superadmin can allow those per tester (`shared`).
+- The hub checks the tester list on every claim create, change and renew. Removing a tester,
+  or taking `shared` away, therefore stops them within 60 s; the hub also ends their claims
+  that need what they lost.
+
+Routes, superadmins only (else `403 not_permitted`):
+
+- `GET /hub/owner/testers` → `{"servers": [{"id","name","testers": [{"id","name","shared"}]}]}`.
+  `name` is empty for someone who is not a member of that server.
+- `PUT /hub/owner/testers/{server_id}/{user_id}` with `{"shared": false}`
+- `DELETE /hub/owner/testers/{server_id}/{user_id}`
+- A server that is not a test server → `404 not_found`.
+- Every change is audited as `testers.change`.
+
+The token pair's `user` (§3.4) and `GET /hub/me` carry `"superadmin": true` for superadmins.
+LCA uses it to show the Testers section on its Admin page; the hub enforces it regardless.
 
 ---
 
@@ -282,12 +315,17 @@ every 5 minutes, and keep the last good list if the hub is unreachable.
 
 | Resource id | Owned by service | How many holders | Notes |
 |---|---|---|---|
-| `voicebots` | `voicebots` | one, across all channels | Every relay of the hub-governed server (§4.4): one pair per team. |
+| `voicebots` | `voicebots` | one per Discord server, across all channels | Every relay of the claim's server: one pair per team. |
 | `overlay:<channel>` | `overlay` | one per channel | Channels are independent; several publish at once. |
 | `autostream:<channel>` | `leaguestream` | one per channel | Solo autostream to that Twitch channel. |
 | `pov-node:<node>` | `leaguestream` | one per node | Node names from the orchestrator (§5.3). |
 
-A claim belongs to exactly one channel. `overlay:` and `autostream:` resources in a claim must
+A claim belongs to exactly one channel and one Discord server, the one in the access token
+that made it. Each server has its own relays, so `voicebots` on a test server never conflicts
+with The Archives. `overlay:`, `autostream:` and `pov-node:` are **shared**: they exist once,
+and a claim on any server blocks them everywhere.
+
+`overlay:` and `autostream:` resources in a claim must
 name that claim's channel. `voicebots` and `pov-node:` may be held by a claim on any channel.
 
 Solo autostream runs on a node, so starting it needs **both** `autostream:<channel>` and the
@@ -327,8 +365,8 @@ Solo autostream runs on a node, so starting it needs **both** `autostream:<chann
 - **Expiry.** A claim ends **90 s after its last successful renew**. Expiry is evaluated
   whenever claims are read; there is no timer. A hub restart therefore cannot keep a claim
   alive or end one early.
-- **One live claim per user per channel.** A second create for the same channel returns the
-  existing claim with `409 already_claimed_by_you`.
+- **One live claim per user, channel and Discord server.** A second create for the same channel
+  and server returns the existing claim with `409 already_claimed_by_you`.
 - **Force-release** by `hub:admin` ends a claim at once. Services notice within 60 s, when
   the holder's claim tokens expire and renew fails.
 - **Same rule for every client.** LCA and web pages both keep a claim only by renewing it. A
@@ -341,7 +379,7 @@ Solo autostream runs on a node, so starting it needs **both** `autostream:<chann
 {
   "channels": ["thearchiveslol", "thearchiveslol2", "thearchiveslol3"],
   "resources": [
-    {"id": "voicebots", "service": "voicebots", "available": true,
+    {"id": "voicebots", "service": "voicebots", "server": "1439…", "available": true,
      "held_by": {"claim_id": "clm_…", "user_id": "1234…", "name": "BigBuda",
                  "channel": "thearchiveslol", "via": "lca", "expires_at": 1797800090}},
     {"id": "overlay:thearchiveslol2", "service": "overlay", "available": true, "held_by": null}
@@ -350,6 +388,9 @@ Solo autostream runs on a node, so starting it needs **both** `autostream:<chann
   "server_time": 1797800000
 }
 ```
+
+`server` is on `voicebots` entries only. The document shows the `voicebots` entry of the
+access token's server; no other server's entry is ever included.
 
 `held_by.via` says where the claim was made: `lca`, or the service id for a web panel
 (`svc_voicebots`, `svc_leaguestream`; §8).
@@ -365,7 +406,8 @@ Request: `{"channel": "thearchiveslol", "resources": ["voicebots", "overlay:thea
 `201`:
 ```json
 {
-  "claim": {"id": "clm_…", "channel": "thearchiveslol", "user_id": "1234…", "name": "BigBuda",
+  "claim": {"id": "clm_…", "server": "1439…", "channel": "thearchiveslol",
+            "user_id": "1234…", "name": "BigBuda",
             "resources": ["voicebots", "overlay:thearchiveslol"],
             "created_at": 1797800000, "renewed_at": 1797800000, "expires_at": 1797800090},
   "claim_tokens": {"voicebots": "<jwt>", "overlay": "<jwt>"},
@@ -443,15 +485,18 @@ use the hub for permissions and claims **on that user's behalf**.
 - A service may act only for a Discord user id that is **currently signed in to that service**;
   it passes it as `X-On-Behalf-Of: <discord id>`. Every call is audited with the service id.
 - Routes:
-  - `GET /hub/svc/user/<discord id>` → `{"tier","scopes"}` (same rules as §4). Cached by the
-    service for 60 s.
+  - `GET /hub/svc/user/<discord id>` → `{"id","name","tier","scopes","servers"}`, where the tier
+    and scopes are for The Archives and each `servers` entry is `{"id","name","tier","scopes"}`
+    for a server the user has access to (same rules as §4). Cached by the service for 60 s.
   - `POST /hub/svc/claims`, `POST /hub/svc/claims/{id}/renew`, `PATCH /hub/svc/claims/{id}`,
     `DELETE /hub/svc/claims/{id}` → same as §6 but for the on-behalf-of user, and the response
     carries no `claim_tokens` (the panel enforces claims itself). The claim records `via` =
     the service id. The browser renews through the panel every 30 s while the page is open.
-  - `GET /hub/svc/resources` and `/hub/svc/resources/events` → same as §6.2.
-- A web user's actions are allowed when the hub says that user holds the resource (from the
-  resources stream, at most 5 s old) **and** has the scope.
+    Create takes an optional `"server"`; without it the claim is on The Archives.
+  - `GET /hub/svc/resources` and `/hub/svc/resources/events` → same as §6.2, with one
+    `voicebots` entry per server.
+- A web user's actions are allowed when the hub says that user holds the resource on that
+  server (from the resources stream, at most 5 s old) **and** has the scope.
 - If the hub is unreachable, web panels **fail closed** for state-changing actions with
   `503 hub_unavailable` and keep read-only views working.
 
@@ -485,7 +530,9 @@ action, 90-day retention:
 - Never contains a token, secret, password or full Discord access token.
 - The hub's own actions: `auth.sign_in`, `auth.refresh`, `auth.revoke`, `token.reuse_detected`,
   `claim.create`, `claim.renew` (first and every 10th only), `claim.change`, `claim.release`,
-  `claim.expire` (recorded when first observed), `claim.force_release`, `permissions.change`.
+  `claim.expire` (recorded when first observed), `claim.force_release`, `permissions.change`,
+  `testers.change`.
+- The hub and VoiceBots add `server`, the Discord server id the action was for.
 
 ---
 
@@ -493,7 +540,8 @@ action, 90-day retention:
 
 ### 11.1 VoiceBots panel
 
-Applies to the hub-governed server only (§4.4). Other servers are untouched.
+Applies to **every** server the panel manages. The hub decides who may see and use each one
+(§4.4); the panel's own `permissions.json`, `claims.json` and `superadmins.json` are retired.
 
 | Route | Scope | Needs the `voicebots` claim |
 |---|---|---|
@@ -506,17 +554,18 @@ Applies to the hub-governed server only (§4.4). Other servers are untouched.
 | `POST /api/channels`, `/api/agc` | `voicebots:channels` | yes |
 | `GET /api/logs`, `POST /api/delay-split`, `/api/silence-timeout` | `voicebots:admin` | no; cookie sessions only, bearer tokens get `403 not_permitted` |
 | `POST /api/claim`, `/api/release` | `hub:claim` | web users only; forwarded to the hub service API (§8) |
-| `GET /api/permissions`, `/api/directory`, `POST /api/permissions/*` | — | refused with `400 invalid_request` ("permissions for this server are managed in the hub") |
+| `GET /api/permissions`, `/api/directory`, `POST /api/permissions/*` | — | refused with `400 invalid_request` ("permissions are managed in the hub") |
 
 - Bearer callers (LCA): access token on read routes, claim token on claim routes (§3.5).
 - Cookie callers (web users): scopes from `GET /hub/svc/user/<id>`, holder from the hub
   resources stream (§8).
-- `/api/start-all`, `/api/stop-all` and `/api/clocks*` are claim-guarded on this server; today
-  they are not.
-- The hub-governed server's bucket of `permissions.json` is copied into the hub once
+- The server list shows a user only the servers in their `servers` (§8). With one, there is no
+  list to choose from.
+- `/api/start-all`, `/api/stop-all` and `/api/clocks*` are claim-guarded; today they are not.
+- The Archives' bucket of `permissions.json` is copied into the hub once
   (`server/hub/manage.py import-voicebots-permissions`: VoiceBots `viewer` → `viewer`,
-  `user` → `producer`, `admin` → `admin`). The panel's own superadmins stay for the other
-  servers; for the hub-governed server the hub's `HUB_SUPERADMINS` apply.
+  `user` → `producer`, `admin` → `admin`). Access to the test servers is not copied: a
+  superadmin adds testers in LCA. The hub's `HUB_SUPERADMINS` replace `superadmins.json`.
 - The web page shows the holder of `voicebots` and "via LCA" when the claim was made in LCA.
 
 ### 11.2 Overlay relay
@@ -553,6 +602,9 @@ Applies to the hub-governed server only (§4.4). Other servers are untouched.
 
 ### 11.5 LCA
 - Producer role only.
+- Shows a server choice only when the user has more than one server (§3.4), and a clear "TEST
+  SERVER" marker while one is chosen.
+- The Admin page has a Testers section for superadmins (§4.4).
 - Never stores tokens outside Credential Manager (refresh) and memory (access, claim).
 - Stops every integration within 5 s of `410 claim_ended` or of the producer releasing.
 
@@ -596,8 +648,10 @@ Services: the holder's claim tokens expire within 60 s; web panels see it on the
 | D5 | POV node list comes from the orchestrator via a read-only token | Always in sync without giving the hub control rights |
 | D6 | Overlay channels are independent resources | Several games can be on air at once with no cross-contamination |
 | D7 | Refresh tokens rotate with reuse detection, stored only in Credential Manager | A stolen refresh token is caught on first reuse |
-| D8 | In VoiceBots the hub governs only the server named by `HUB_GUILD_ID`; other servers keep local permissions | The test server stays independent of the live permission set |
+| D8 | The hub governs every VoiceBots server; The Archives is everyone's default, and test servers are for testers a superadmin adds (replaces "one governed server", 1.1.0) | The owner controls test access in one place, and other users never see the test servers |
 | D9 | Web claims renew while the page is open and end 90 s after it closes | One expiry rule for every client; no forgotten all-night claims |
 | D10 | Multi-POV joins through the friends list, never a tournament code | Works for any observable game, and is the method proven live on the nodes |
 | D11 | The multiview link is a portal page behind Discord login, with no token in the URL | A copied or leaked link gives nobody access to the feeds |
 | D12 | Solo autostream also claims the node it runs on | Solo and Multi-POV can never fight over the same node |
+| D13 | A token acts on one Discord server, and tiers, testers and VoiceBots claims are stored per server | Some users are in both a test server and The Archives; access must never carry over |
+| D14 | Testers cannot reach overlays, AutoStream or POV nodes unless a superadmin allows it per person | Those are shared with real broadcasts |
