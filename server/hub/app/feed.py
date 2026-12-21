@@ -44,15 +44,18 @@ class ResourceFeed:
         self._poked.set()
 
     async def run(self) -> None:
-        while not self._stopping:
+        while True:
             try:
                 await asyncio.to_thread(self.refresh)
             except Exception:
                 log.exception("resource feed refresh failed")
             await asyncio.to_thread(self._poked.wait, RECOMPUTE_EVERY)
             self._poked.clear()
+            if self._stopping:
+                return
 
     def stop(self) -> None:
+        """Let ``run`` return after its current step (call before closing the database)."""
         self._stopping = True
         self._poked.set()
 

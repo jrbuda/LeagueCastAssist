@@ -121,6 +121,9 @@ class Database:
         return self._conn
 
     def close(self) -> None:
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        # Take the lock so a query still running in another thread (the resource
+        # feed, a request) finishes first; closing under it can crash SQLite.
+        with self.lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None

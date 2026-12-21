@@ -126,7 +126,10 @@ def create_app(
             try:
                 yield
             finally:
+                # Let the feed finish its current refresh before the database closes.
                 feed.stop()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(feeder), timeout=5)
                 for task in (pruner, feeder):
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
