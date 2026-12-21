@@ -6,7 +6,7 @@ import os
 import sqlite3
 import threading
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -59,6 +59,37 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
 );
 
 CREATE INDEX IF NOT EXISTS refresh_tokens_family ON refresh_tokens(family_id);
+
+-- POV nodes offered as pov-node:<name> (filled from the orchestrator, contract §5.3).
+CREATE TABLE IF NOT EXISTS nodes (
+    name       TEXT PRIMARY KEY,
+    available  INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+-- Claims (contract §6). Live while ended_at IS NULL and now < renewed_at + 90.
+CREATE TABLE IF NOT EXISTS claims (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    channel     TEXT NOT NULL,
+    via         TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    renewed_at  INTEGER NOT NULL,
+    renew_count INTEGER NOT NULL DEFAULT 0,
+    ended_at    INTEGER,
+    end_reason  TEXT
+);
+
+CREATE INDEX IF NOT EXISTS claims_open ON claims(ended_at);
+
+CREATE TABLE IF NOT EXISTS claim_resources (
+    claim_id TEXT NOT NULL REFERENCES claims(id),
+    resource TEXT NOT NULL,
+    PRIMARY KEY (claim_id, resource)
+);
+
+CREATE INDEX IF NOT EXISTS claim_resources_resource ON claim_resources(resource);
 """
 
 
@@ -90,6 +121,9 @@ class Database:
         return self._conn
 
     def close(self) -> None:
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        # Take the lock so a query still running in another thread (the resource
+        # feed, a request) finishes first; closing under it can crash SQLite.
+        with self.lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None

@@ -11,6 +11,13 @@ Routes, all under ``/hub`` (Apache forwards the prefix unchanged)::
     POST /hub/auth/refresh           rotate the refresh token, new pair
     POST /hub/auth/revoke            sign out one sign-in (family)
     GET /hub/me                      the signed-in user (access token)
+    GET /hub/resources               who holds what (contract §6.2)
+    GET /hub/resources/events        the same document as Server-Sent Events
+    POST /hub/claims                 create a claim (contract §6.3)
+    POST /hub/claims/{id}/renew      renew, fresh claim tokens (contract §6.4)
+    PATCH /hub/claims/{id}           add or remove resources (contract §6.5)
+    DELETE /hub/claims/{id}          release (contract §6.6)
+    POST /hub/claims/{id}/force-release   admin only (contract §6.7)
 
 Nothing touches the filesystem until start-up (the lifespan), so importing this
 module in tests is safe.
@@ -31,10 +38,12 @@ import httpx
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from . import __version__, audit, auth, errors
+from . import __version__, audit, auth, claims_api, errors
+from .claims import ClaimStore
 from .config import Settings
 from .db import Database
 from .discord_api import DiscordClient
+from .feed import ResourceFeed
 from .gate import Gate
 from .keys import KeyStore
 from .ratelimit import RateLimiter
@@ -90,6 +99,9 @@ def create_app(
     tiers = TierStore(database, settings, clock)
     gate = Gate(discord, tiers, clock)
     tokens = TokenService(keystore, database, settings, clock)
+    claim_store = ClaimStore(database, settings, audit_log, clock)
+    feed = ResourceFeed(claim_store.resources_doc)
+    claim_store.on_change = feed.poke
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -109,13 +121,19 @@ def create_app(
             except OSError:
                 log.exception("audit prune failed")
             pruner = asyncio.create_task(_prune_daily(audit_log))
+            feeder = asyncio.create_task(feed.run())
             log.info("hub %s started", __version__)
             try:
                 yield
             finally:
-                pruner.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await pruner
+                # Let the feed finish its current refresh before the database closes.
+                feed.stop()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(feeder), timeout=5)
+                for task in (pruner, feeder):
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
         finally:
             database.close()
             http.close()
@@ -137,6 +155,8 @@ def create_app(
     app.state.tiers = tiers
     app.state.gate = gate
     app.state.tokens = tokens
+    app.state.claims = claim_store
+    app.state.feed = feed
     errors.install(app)
 
     router = APIRouter(prefix="/hub")
@@ -176,6 +196,15 @@ def create_app(
             tokens=tokens,
             audit_log=audit_log,
             limiter=RateLimiter(10, 60.0, clock),
+            clock=clock,
+        )
+    )
+    app.include_router(
+        claims_api.build_router(
+            store=claim_store,
+            tokens=tokens,
+            feed=feed,
+            limiter=RateLimiter(60, 60.0, clock),
             clock=clock,
         )
     )

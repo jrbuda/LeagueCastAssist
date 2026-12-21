@@ -21,10 +21,23 @@ from .errors import HubError
 from .keys import KeyStore
 
 ACCESS_TTL = 10 * 60
+CLAIM_TOKEN_TTL = 60
 REFRESH_TTL = 14 * 24 * 60 * 60
 SKEW = 30
 AUDIENCES = ["hub", "voicebots", "overlay", "leaguestream", "media"]
 REFRESH_PREFIX = "rt_"
+
+# Resource kind -> the service that owns it (contract §5.2).
+RESOURCE_SERVICE = {
+    "voicebots": "voicebots",
+    "overlay": "overlay",
+    "autostream": "leaguestream",
+    "pov-node": "leaguestream",
+}
+
+
+def service_of(resource: str) -> str:
+    return RESOURCE_SERVICE[resource.split(":", 1)[0]]
 
 
 def sha256_hex(value: str) -> str:
@@ -111,6 +124,34 @@ class TokenService:
             "refresh_expires_at": refresh_exp,
             "user": {"id": user_id, "name": name, "tier": tier, "scopes": list(scopes)},
         }
+
+    def claim_tokens(
+        self, claim: dict[str, Any], scopes: list[str] | tuple[str, ...]
+    ) -> dict[str, str]:
+        """One claim token per service the claim touches (contract §3.3)."""
+        by_service: dict[str, list[str]] = {}
+        for resource in claim["resources"]:
+            by_service.setdefault(service_of(resource), []).append(resource)
+        now = int(self.clock())
+        out: dict[str, str] = {}
+        for service, resources in by_service.items():
+            claims = {
+                "iss": self.settings.issuer,
+                "sub": claim["user_id"],
+                "name": claim["name"],
+                "aud": service,
+                "claim_id": claim["id"],
+                "channel": claim["channel"],
+                "resources": resources,
+                "scopes": [s for s in scopes if s.split(":", 1)[0] == service],
+                "iat": now,
+                "nbf": now,
+                "exp": now + CLAIM_TOKEN_TTL,
+                "jti": random_token(16),
+                "typ": "claim",
+            }
+            out[service] = self.keys.sign(claims)
+        return out
 
     # -- refresh tokens -------------------------------------------------------
 
