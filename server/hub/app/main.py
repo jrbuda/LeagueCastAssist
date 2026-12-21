@@ -19,6 +19,7 @@ Routes, all under ``/hub`` (Apache forwards the prefix unchanged)::
     DELETE /hub/claims/{id}          release (contract §6.6)
     POST /hub/claims/{id}/force-release   admin only (contract §6.7)
     /hub/admin/*                     tiers, guild roles, live claims (contract §4.3)
+    /hub/owner/*                     testers on the test servers, superadmins only (§4.4)
     /hub/svc/*                       the same for the web panels (contract §8)
 
 Nothing touches the filesystem until start-up (the lifespan), so importing this
@@ -40,7 +41,7 @@ import httpx
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from . import __version__, admin_api, audit, auth, claims_api, errors, service_api
+from . import __version__, admin_api, audit, auth, claims_api, errors, owner_api, service_api
 from .claims import ClaimStore
 from .config import Settings
 from .db import Database
@@ -51,6 +52,7 @@ from .gate import Gate
 from .keys import KeyStore
 from .ratelimit import RateLimiter
 from .services import ServiceStore
+from .testers import TesterStore
 from .tiers import TierStore
 from .tokens import TokenService
 
@@ -101,7 +103,9 @@ def create_app(
     http = httpx.Client(timeout=10.0, transport=discord_transport)
     discord = DiscordClient(settings, http)
     tiers = TierStore(database, settings, clock)
-    gate = Gate(discord, tiers, clock)
+    testers = TesterStore(database, settings, clock)
+    gate = Gate(discord, tiers, testers, clock)
+    directory = Directory(discord, clock)
     tokens = TokenService(keystore, database, settings, clock)
     claim_store = ClaimStore(database, settings, audit_log, clock)
     services = ServiceStore(database, clock)
@@ -158,6 +162,7 @@ def create_app(
     app.state.audit = audit_log
     app.state.db = database
     app.state.tiers = tiers
+    app.state.testers = testers
     app.state.gate = gate
     app.state.tokens = tokens
     app.state.claims = claim_store
@@ -199,6 +204,7 @@ def create_app(
             db=database,
             discord=discord,
             gate=gate,
+            directory=directory,
             tokens=tokens,
             audit_log=audit_log,
             limiter=RateLimiter(10, 60.0, clock),
@@ -208,6 +214,7 @@ def create_app(
     app.include_router(
         claims_api.build_router(
             store=claim_store,
+            testers=testers,
             tokens=tokens,
             feed=feed,
             limiter=RateLimiter(60, 60.0, clock),
@@ -220,15 +227,27 @@ def create_app(
             tiers=tiers,
             claims=claim_store,
             tokens=tokens,
-            directory=Directory(discord, clock),
+            directory=directory,
+            audit_log=audit_log,
+        )
+    )
+    app.include_router(
+        owner_api.build_router(
+            settings=settings,
+            testers=testers,
+            claims=claim_store,
+            tokens=tokens,
+            directory=directory,
             audit_log=audit_log,
         )
     )
     app.include_router(
         service_api.build_router(
+            settings=settings,
             store=claim_store,
             services=services,
             gate=gate,
+            directory=directory,
             feed=feed,
             audit_log=audit_log,
             limiter=RateLimiter(600, 60.0, clock),

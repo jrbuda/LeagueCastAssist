@@ -15,6 +15,8 @@ import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
+from .claims import for_server
+
 log = logging.getLogger("lca.hub")
 
 RECOMPUTE_EVERY = 2.0
@@ -26,7 +28,6 @@ class ResourceFeed:
     def __init__(self, compute: Callable[[], dict[str, Any]]) -> None:
         self.compute = compute
         self.doc: dict[str, Any] | None = None
-        self.version = 0
         self._poked = threading.Event()
         self._stopping = False
 
@@ -34,10 +35,7 @@ class ResourceFeed:
         return {k: v for k, v in doc.items() if k != "server_time"}
 
     def refresh(self) -> None:
-        doc = self.compute()
-        if self.doc is None or self._comparable(doc) != self._comparable(self.doc):
-            self.version += 1
-        self.doc = doc
+        self.doc = self.compute()
 
     def poke(self) -> None:
         """Ask for a recompute now; safe to call from any thread."""
@@ -64,18 +62,24 @@ class ResourceFeed:
         is_disconnected: Callable[[], Any],
         until: float,
         server_time: Callable[[], float],
+        server: str | None = None,
     ) -> AsyncIterator[str]:
-        """SSE frames until the client leaves or ``until`` (monotonic) passes."""
-        sent_version = -1
+        """SSE frames until the client leaves or ``until`` (monotonic) passes.
+
+        With ``server``, only what a user of that Discord server may see, and no event
+        when only another server changed.
+        """
+        sent: dict[str, Any] | None = None
         sent_at = 0.0
         while time.monotonic() < until:
             if await is_disconnected():
                 return
             now = time.monotonic()
-            if self.doc is not None and (
-                self.version != sent_version or now - sent_at >= KEEPALIVE_EVERY
-            ):
-                doc = dict(self.doc, server_time=int(server_time()))
-                sent_version, sent_at = self.version, now
-                yield f"event: resources\ndata: {json.dumps(doc, separators=(',', ':'))}\n\n"
+            if self.doc is not None:
+                doc = self.doc if server is None else for_server(self.doc, server)
+                state = self._comparable(doc)
+                if state != sent or now - sent_at >= KEEPALIVE_EVERY:
+                    sent, sent_at = state, now
+                    doc = dict(doc, server_time=int(server_time()))
+                    yield f"event: resources\ndata: {json.dumps(doc, separators=(',', ':'))}\n\n"
             await asyncio.sleep(STREAM_TICK)

@@ -72,18 +72,19 @@ def build_router(
             actor_name=str(actor.get("name", "")),
             via="lca",
             claim_id="",
+            server=tiers.guild_id,
             channel="",
             action="permissions.change",
             target=target,
             result="ok",
-            detail=f"{old or 'unset'} -> {new or 'unset'} (guild {tiers.guild_id})",
+            detail=f"{old or 'unset'} -> {new or 'unset'}",
         )
 
     @router.get("/tiers")
     def list_tiers() -> dict[str, Any]:
         listing = tiers.list()
         role_names = directory.role_names() if listing["roles"] else {}
-        user_names = directory.user_names([row["id"] for row in listing["users"]])
+        user_names = directory.user_names([row["id"] for row in listing["users"]], tiers.guild_id)
         return {
             "roles": [
                 {"id": r["id"], "name": role_names.get(r["id"], ""), "tier": r["tier"]}
@@ -131,7 +132,14 @@ def build_router(
             raise HubError(502, "upstream_failed", "Discord did not answer the hub.") from None
 
     @router.get("/claims")
-    def live_claims() -> dict[str, Any]:
-        return {"claims": [{**claim.to_dict(), "via": claim.via} for claim in claims.live()]}
+    def live_claims(actor: Admin) -> dict[str, Any]:
+        superadmin = actor["sub"] in settings.superadmins
+        return {
+            "claims": [
+                {**claim.to_dict(), "via": claim.via}
+                for claim in claims.live()
+                if superadmin or claims.visible_to_admins(claim)
+            ]
+        }
 
     return router

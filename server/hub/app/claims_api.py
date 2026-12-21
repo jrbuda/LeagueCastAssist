@@ -6,16 +6,18 @@ refer to closures, so annotations must be evaluated when the routes are defined.
 
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .claims import RENEW_EVERY, Actor, Claim, ClaimStore
+from .claims import RENEW_EVERY, Actor, Claim, ClaimStore, for_server
 from .errors import HubError
 from .feed import ResourceFeed
 from .ratelimit import RateLimiter
+from .testers import TesterStore
 from .tokens import TokenService, bearer
 
 
@@ -36,6 +38,7 @@ class ForceBody(BaseModel):
 def build_router(
     *,
     store: ClaimStore,
+    testers: TesterStore,
     tokens: TokenService,
     feed: ResourceFeed,
     limiter: RateLimiter,
@@ -51,6 +54,7 @@ def build_router(
             user_id=str(claims["sub"]),
             name=str(claims.get("name", "")),
             scopes=tuple(claims.get("scopes", [])),
+            server=claims["server"],
         )
 
     def claimer(request: Request) -> Actor:
@@ -59,7 +63,8 @@ def build_router(
         limiter.hit(actor.user_id)
         if "hub:claim" not in actor.scopes:
             raise HubError(403, "not_permitted", "This needs the hub:claim scope.")
-        return actor
+        scopes = testers.current_scopes(actor.server, actor.user_id, actor.scopes)
+        return replace(actor, scopes=scopes)
 
     def reader(request: Request) -> dict[str, Any]:
         claims = access(request)
@@ -82,8 +87,8 @@ def build_router(
         return JSONResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
 
     @router.get("/resources")
-    def resources(_claims: Reader) -> dict[str, Any]:
-        return store.resources_doc()
+    def resources(claims: Reader) -> dict[str, Any]:
+        return for_server(store.resources_doc(), claims["server"])
 
     @router.get("/resources/events")
     def resource_events(request: Request, claims: Reader) -> StreamingResponse:
@@ -91,7 +96,7 @@ def build_router(
         remaining = max(0.0, float(claims["exp"]) - clock())
         until = time.monotonic() + remaining
         return StreamingResponse(
-            feed.stream(request.is_disconnected, until, clock),
+            feed.stream(request.is_disconnected, until, clock, claims["server"]),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
         )

@@ -1,14 +1,23 @@
-"""The sign-in gate (contract §2.3): guild member with a tier other than ``none``."""
+"""The sign-in gate (contract §2.3): what a user may do on each Discord server.
+
+The Archives (the hub's own server) goes by tiers. A test server goes by the tester
+list only, and is looked at only for testers and superadmins, so everyone else is
+handled exactly as if test servers did not exist.
+"""
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .discord_api import DiscordClient, Member
+from .discord_api import DiscordClient, DiscordError, Member
 from .permissions import TIER_SCOPES
+from .testers import TesterStore, tester_scopes
 from .tiers import TierStore
+
+log = logging.getLogger("lca.hub")
 
 CACHE_SECONDS = 60
 
@@ -29,43 +38,104 @@ class GateRefused(Exception):
 
 @dataclass(frozen=True)
 class Access:
+    server: str
     tier: str
     scopes: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class AccessList:
+    """Every server the user may use, The Archives first; never empty."""
+
+    servers: tuple[Access, ...]
+    unknown: frozenset[str]  # test servers Discord did not answer for
+
+    def on(self, server: str) -> Access | None:
+        return next((a for a in self.servers if a.server == server), None)
+
+
 class Gate:
     def __init__(
-        self, discord: DiscordClient, tiers: TierStore, clock: Callable[[], float]
+        self,
+        discord: DiscordClient,
+        tiers: TierStore,
+        testers: TesterStore,
+        clock: Callable[[], float],
     ) -> None:
         self.discord = discord
         self.tiers = tiers
+        self.testers = testers
+        self.settings = tiers.settings
         self.clock = clock
         self._lock = threading.Lock()
-        self._cache: dict[str, tuple[float, Member | None]] = {}
+        self._cache: dict[tuple[str, str], tuple[float, Member | None]] = {}
 
-    def _member(self, user_id: str) -> Member | None:
+    def _member(self, server: str, user_id: str) -> Member | None:
         now = self.clock()
+        key = (server, user_id)
         with self._lock:
-            hit = self._cache.get(user_id)
+            hit = self._cache.get(key)
             if hit is not None and now - hit[0] < CACHE_SECONDS:
                 return hit[1]
-        member = self.discord.member(user_id)  # DiscordError propagates
+        member = self.discord.member(user_id, server)  # DiscordError propagates
         with self._lock:
-            self._cache[user_id] = (now, member)
+            self._cache[key] = (now, member)
         return member
 
     def name_of(self, user_id: str) -> str:
         """The user's name from the last lookup, or an empty string. Never calls Discord."""
         with self._lock:
-            hit = self._cache.get(user_id)
-        return hit[1].name if hit is not None and hit[1] is not None else ""
+            for server in (self.settings.discord_guild_id, *self.settings.test_servers):
+                hit = self._cache.get((server, user_id))
+                if hit is not None and hit[1] is not None:
+                    return hit[1].name
+        return ""
 
-    def check(self, user_id: str) -> Access:
-        """Return the user's access or raise ``GateRefused``."""
-        member = self._member(user_id)
+    def _home(self, user_id: str) -> Access | str:
+        """Access on The Archives, or the reason there is none."""
+        home = self.settings.discord_guild_id
+        member = self._member(home, user_id)
         if member is None:
-            raise GateRefused(NOT_MEMBER)
+            return NOT_MEMBER
         tier = self.tiers.resolve(user_id, member.roles)
         if tier == "none":
-            raise GateRefused(NO_TIER)
-        return Access(tier=tier, scopes=TIER_SCOPES[tier])
+            return NO_TIER
+        return Access(home, tier, TIER_SCOPES[tier])
+
+    def _test(self, server: str, user_id: str) -> Access | None:
+        superadmin = user_id in self.settings.superadmins
+        shared = self.testers.get(server, user_id)
+        if not superadmin and shared is None:
+            return None  # without asking Discord
+        if self._member(server, user_id) is None:
+            return None
+        if superadmin:
+            return Access(server, "admin", TIER_SCOPES["admin"])
+        return Access(server, "producer", tester_scopes(bool(shared)))
+
+    def accesses(self, user_id: str) -> AccessList:
+        """Everything the user may use, or raise ``GateRefused`` / ``DiscordError``."""
+        home = self._home(user_id)
+        found = [home] if isinstance(home, Access) else []
+        unknown: set[str] = set()
+        failure: DiscordError | None = None
+        for server in self.settings.test_servers:
+            try:
+                access = self._test(server, user_id)
+            except DiscordError as exc:
+                # A test server must never stand in the way of using The Archives.
+                log.warning("test server %s lookup failed: %s", server, exc)
+                unknown.add(server)
+                failure = exc
+                continue
+            if access is not None:
+                found.append(access)
+        if not found:
+            if failure is not None:
+                raise failure
+            raise GateRefused(str(home))
+        return AccessList(tuple(found), frozenset(unknown))
+
+    def check(self, user_id: str) -> Access:
+        """The user's access on their default server, or raise ``GateRefused``."""
+        return self.accesses(user_id).servers[0]

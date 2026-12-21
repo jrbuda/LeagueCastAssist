@@ -181,6 +181,8 @@ def test_full_pkce_flow(hub, discord, auth_settings):
 
     me = hub.get("/hub/me", headers={"Authorization": f"Bearer {pair['access_token']}"})
     assert me.status_code == 200
+    # The server list belongs to the token pair only (contract §3.4).
+    assert [server["id"] for server in pair["user"].pop("servers")] == [GUILD]
     assert me.json() == pair["user"]
 
     actions = [(a["action"], a["result"]) for a in audit_lines(auth_settings)]
@@ -202,7 +204,7 @@ def test_access_token_has_exactly_the_contract_claims(hub, discord, auth_setting
         leeway=30,
     )
     assert set(claims) == {
-        "iss", "sub", "name", "aud", "tier", "scopes", "iat", "nbf", "exp", "jti", "typ",
+        "iss", "sub", "name", "aud", "server", "tier", "scopes", "iat", "nbf", "exp", "jti", "typ",
     }  # fmt: skip
     assert claims["aud"] == ["hub", "voicebots", "overlay", "leaguestream", "media"]
     assert claims["typ"] == "access"
@@ -607,9 +609,9 @@ def test_cli_tier_changes_are_audited(auth_settings, capsys):
     assert f"superadmin {ROOT}: admin" in out
     changes = [a for a in audit_lines(auth_settings) if a["action"] == "permissions.change"]
     assert [(c["target"], c["detail"], c["via"]) for c in changes] == [
-        (f"role:{ROLE_VIEWER}", f"unset -> producer (guild {GUILD})", "cli"),
-        (f"user:{ALICE}", f"unset -> admin (guild {GUILD})", "cli"),
-        (f"user:{ALICE}", f"admin -> unset (guild {GUILD})", "cli"),
+        (f"role:{ROLE_VIEWER}", "unset -> producer", "cli"),
+        (f"user:{ALICE}", "unset -> admin", "cli"),
+        (f"user:{ALICE}", "admin -> unset", "cli"),
     ]
 
 

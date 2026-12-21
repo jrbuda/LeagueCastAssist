@@ -18,9 +18,10 @@ from . import pages
 from .audit import AuditLog
 from .config import Settings
 from .db import Database
+from .directory import Directory
 from .discord_api import DiscordClient, DiscordError
 from .errors import HubError
-from .gate import REASONS, Gate, GateRefused
+from .gate import REASONS, Access, Gate, GateRefused
 from .ratelimit import RateLimiter, client_ip
 from .tokens import RefreshReused, TokenService, bearer, random_token, sha256_hex
 
@@ -41,6 +42,11 @@ class TokenRequest(BaseModel):
 
 class RefreshRequest(BaseModel):
     refresh_token: str
+    server: str | None = None  # the default server when missing
+
+
+class RevokeRequest(BaseModel):
+    refresh_token: str
 
 
 def _challenge_of(verifier: str) -> str:
@@ -54,6 +60,7 @@ def build_router(
     db: Database,
     discord: DiscordClient,
     gate: Gate,
+    directory: Directory,
     tokens: TokenService,
     audit_log: AuditLog,
     limiter: RateLimiter,
@@ -68,12 +75,15 @@ def build_router(
     def bad(field: str, detail: str | None = None) -> HubError:
         return HubError(400, "invalid_request", detail or f"Field '{field}' is missing or invalid.")
 
-    def audit_auth(action: str, user_id: str, name: str, result: str, detail: str = "") -> None:
+    def audit_auth(
+        action: str, user_id: str, name: str, result: str, detail: str = "", server: str = ""
+    ) -> None:
         audit_log.write(
             actor_id=user_id,
             actor_name=name,
             via="lca",
             claim_id="",
+            server=server,
             channel="",
             action=action,
             target=user_id,
@@ -173,9 +183,11 @@ def build_router(
         if not hmac.compare_digest(_challenge_of(body.code_verifier), row["code_challenge"]):
             raise bad("code_verifier", "Field 'code_verifier' does not match the challenge.")
         user_id, name = row["user_id"], row["user_name"]
-        access = _gate_or_raise(user_id, name, "auth.sign_in")
-        pair = tokens.pair(user_id, name, access.tier, access.scopes)
-        audit_auth("auth.sign_in", user_id, name, "ok", access.tier)
+        access, servers = _gate_or_raise(user_id, name, "auth.sign_in")
+        pair = tokens.pair(
+            user_id, name, access.tier, access.scopes, server=access.server, servers=servers
+        )
+        audit_auth("auth.sign_in", user_id, name, "ok", access.tier, access.server)
         return JSONResponse(pair, headers={"Cache-Control": "no-store"})
 
     @auth.post("/refresh")
@@ -184,7 +196,9 @@ def build_router(
             row = tokens.check_refresh(body.refresh_token)
             # The gate runs before rotation: if it refuses or Discord is down, the
             # client's retry with the same token must not look like reuse.
-            access = _gate_or_raise(row.user_id, row.user_name, "auth.refresh")
+            access, servers = _gate_or_raise(
+                row.user_id, row.user_name, "auth.refresh", body.server
+            )
             tokens.rotate_refresh(row)
         except RefreshReused as reused:
             log.warning("refresh token reuse for %s; family revoked", reused.row.user_id)
@@ -196,21 +210,32 @@ def build_router(
                 "family revoked",
             )
             raise HubError(401, "token_invalid", "The refresh token is not valid.") from None
-        pair = tokens.pair(row.user_id, row.user_name, access.tier, access.scopes, row.family_id)
-        audit_auth("auth.refresh", row.user_id, row.user_name, "ok", access.tier)
+        pair = tokens.pair(
+            row.user_id,
+            row.user_name,
+            access.tier,
+            access.scopes,
+            row.family_id,
+            server=access.server,
+            servers=servers,
+        )
+        audit_auth("auth.refresh", row.user_id, row.user_name, "ok", access.tier, access.server)
         return JSONResponse(pair, headers={"Cache-Control": "no-store"})
 
     @auth.post("/revoke")
-    def revoke(body: RefreshRequest) -> dict[str, Any]:
+    def revoke(body: RevokeRequest) -> dict[str, Any]:
         row = tokens.find_refresh(body.refresh_token)
         if row is not None:
             tokens.revoke_family(row.family_id)
             audit_auth("auth.revoke", row.user_id, row.user_name, "ok")
         return {"ok": True}
 
-    def _gate_or_raise(user_id: str, name: str, action: str):
+    def _gate_or_raise(
+        user_id: str, name: str, action: str, server: str | None = None
+    ) -> tuple[Access, list[dict[str, str]]]:
+        """Access on ``server`` (or the default one), and every server the user may use."""
         try:
-            return gate.check(user_id)
+            found = gate.accesses(user_id)
         except DiscordError as exc:
             log.warning("gate lookup failed: %s", exc)
             raise HubError(502, "upstream_failed", "Discord did not answer the hub.") from None
@@ -219,6 +244,13 @@ def build_router(
             raise HubError(
                 403, "gate_refused", f"Access refused: {REASONS[refusal.reason]}."
             ) from None
+        access = found.servers[0] if server is None else found.on(server)
+        if access is None:
+            if server in found.unknown:
+                raise HubError(502, "upstream_failed", "Discord did not answer the hub.")
+            raise HubError(403, "not_permitted", "You have no access to that Discord server.")
+        names = [{"id": a.server, "name": directory.server_name(a.server)} for a in found.servers]
+        return access, names
 
     @router.get("/me")
     def me(request: Request) -> dict[str, Any]:
@@ -226,8 +258,10 @@ def build_router(
         return {
             "id": claims["sub"],
             "name": claims.get("name", ""),
+            "server": claims["server"],
             "tier": claims.get("tier", "none"),
             "scopes": claims.get("scopes", []),
+            "superadmin": claims["sub"] in settings.superadmins,
         }
 
     router.include_router(auth)

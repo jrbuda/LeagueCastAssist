@@ -77,7 +77,15 @@ class TokenService:
 
     # -- issuing -------------------------------------------------------------
 
-    def access_token(self, user_id: str, name: str, tier: str, scopes: tuple[str, ...]):
+    def access_token(
+        self,
+        user_id: str,
+        name: str,
+        tier: str,
+        scopes: tuple[str, ...],
+        server: str | None = None,
+    ):
+        """A token that acts on ``server`` only; The Archives when none is given."""
         now = int(self.clock())
         exp = now + ACCESS_TTL
         claims = {
@@ -85,6 +93,7 @@ class TokenService:
             "sub": user_id,
             "name": name,
             "aud": list(AUDIENCES),
+            "server": self.settings.discord_guild_id if server is None else server,
             "tier": tier,
             "scopes": list(scopes),
             "iat": now,
@@ -114,15 +123,27 @@ class TokenService:
         tier: str,
         scopes: tuple[str, ...],
         family_id: str | None = None,
+        *,
+        server: str | None = None,
+        servers: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
-        access, access_exp = self.access_token(user_id, name, tier, scopes)
+        server = self.settings.discord_guild_id if server is None else server
+        access, access_exp = self.access_token(user_id, name, tier, scopes, server)
         refresh, refresh_exp = self.refresh_token(user_id, name, family_id)
         return {
             "access_token": access,
             "access_expires_at": access_exp,
             "refresh_token": refresh,
             "refresh_expires_at": refresh_exp,
-            "user": {"id": user_id, "name": name, "tier": tier, "scopes": list(scopes)},
+            "user": {
+                "id": user_id,
+                "name": name,
+                "server": server,
+                "tier": tier,
+                "scopes": list(scopes),
+                "servers": servers or [],
+                "superadmin": user_id in self.settings.superadmins,
+            },
         }
 
     def claim_tokens(
@@ -141,6 +162,7 @@ class TokenService:
                 "name": claim["name"],
                 "aud": service,
                 "claim_id": claim["id"],
+                "server": claim["server"],
                 "channel": claim["channel"],
                 "resources": resources,
                 "scopes": [s for s in scopes if s.split(":", 1)[0] == service],
@@ -231,7 +253,7 @@ class TokenService:
                     "verify_nbf": False,
                     "verify_iat": False,
                     "verify_aud": False,
-                    "require": ["iss", "sub", "aud", "iat", "nbf", "exp", "typ"],
+                    "require": ["iss", "sub", "aud", "iat", "nbf", "exp", "typ", "server"],
                 },
             )
         except jwt.PyJWTError:

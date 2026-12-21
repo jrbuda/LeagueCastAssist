@@ -32,6 +32,10 @@ TIER_SCOPES: dict[str, tuple[str, ...]] = {
 }
 
 
+# Scopes for resources that exist once and serve real broadcasts (contract §4.4, §5.2).
+SHARED_SCOPES: tuple[str, ...] = ("overlay:publish", "leaguestream:solo", "leaguestream:pov")
+
+
 def highest(tiers: list[str]) -> str:
     """The highest of ``tiers``, or ``none`` for an empty list."""
     return max(tiers, key=TIER_RANK.__getitem__, default="none")
