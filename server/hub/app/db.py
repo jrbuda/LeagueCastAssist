@@ -6,7 +6,7 @@ import os
 import sqlite3
 import threading
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -14,17 +14,21 @@ CREATE TABLE IF NOT EXISTS meta (
     value TEXT NOT NULL
 );
 
--- Tier mapping (contract §4.3).
+-- Tier mapping (contract §4.3). A row counts only in the guild it was set for.
 CREATE TABLE IF NOT EXISTS role_tiers (
-    role_id    TEXT PRIMARY KEY,
+    guild_id   TEXT NOT NULL,
+    role_id    TEXT NOT NULL,
     tier       TEXT NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, role_id)
 );
 
 CREATE TABLE IF NOT EXISTS user_tiers (
-    user_id    TEXT PRIMARY KEY,
+    guild_id   TEXT NOT NULL,
+    user_id    TEXT NOT NULL,
     tier       TEXT NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, user_id)
 );
 
 -- /hub/auth/start until Discord calls back (10 min).
@@ -114,6 +118,12 @@ class Database:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
+        # Before version 5 a tier did not record its guild. Such rows are dropped, not
+        # guessed at: losing one only means setting it again.
+        for table in ("role_tiers", "user_tiers"):
+            columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+            if columns and "guild_id" not in columns:
+                conn.execute(f"DROP TABLE {table}")
         conn.executescript(SCHEMA)
         conn.execute(
             "INSERT INTO meta(key, value) VALUES('schema_version', ?) "

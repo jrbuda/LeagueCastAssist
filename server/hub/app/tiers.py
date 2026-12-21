@@ -10,7 +10,20 @@ from .permissions import TIERS, highest
 
 
 class TierStore:
-    def __init__(self, db: Database, settings: Settings, clock: Callable[[], float]) -> None:
+    """The tiers of one guild: the one the hub governs, unless ``guild_id`` names another.
+
+    Every query is limited to that guild, so a tier given in one Discord server never
+    applies in another, even to someone who is in both.
+    """
+
+    def __init__(
+        self,
+        db: Database,
+        settings: Settings,
+        clock: Callable[[], float],
+        guild_id: str | None = None,
+    ) -> None:
+        self.guild_id = settings.discord_guild_id if guild_id is None else guild_id
         self.db = db
         self.settings = settings
         self.clock = clock
@@ -21,7 +34,8 @@ class TierStore:
             return "admin"
         with self.db.lock:
             row = self.db.conn.execute(
-                "SELECT tier FROM user_tiers WHERE user_id = ?", (user_id,)
+                "SELECT tier FROM user_tiers WHERE guild_id = ? AND user_id = ?",
+                (self.guild_id, user_id),
             ).fetchone()
             if row is not None:
                 return str(row["tier"])
@@ -29,7 +43,8 @@ class TierStore:
                 return "none"
             marks = ",".join("?" for _ in role_ids)
             rows = self.db.conn.execute(
-                f"SELECT tier FROM role_tiers WHERE role_id IN ({marks})", role_ids
+                f"SELECT tier FROM role_tiers WHERE guild_id = ? AND role_id IN ({marks})",
+                (self.guild_id, *role_ids),
             ).fetchall()
         return highest([str(r["tier"]) for r in rows])
 
@@ -48,10 +63,12 @@ class TierStore:
     def list(self) -> dict[str, list[dict[str, str]]]:
         with self.db.lock:
             roles = self.db.conn.execute(
-                "SELECT role_id, tier FROM role_tiers ORDER BY role_id"
+                "SELECT role_id, tier FROM role_tiers WHERE guild_id = ? ORDER BY role_id",
+                (self.guild_id,),
             ).fetchall()
             users = self.db.conn.execute(
-                "SELECT user_id, tier FROM user_tiers ORDER BY user_id"
+                "SELECT user_id, tier FROM user_tiers WHERE guild_id = ? ORDER BY user_id",
+                (self.guild_id,),
             ).fetchall()
         return {
             "roles": [{"id": r["role_id"], "tier": r["tier"]} for r in roles],
@@ -64,20 +81,24 @@ class TierStore:
             raise ValueError(f"unknown tier {tier!r}; use one of {', '.join(TIERS)}")
         with self.db.lock:
             old = self.db.conn.execute(
-                f"SELECT tier FROM {table} WHERE {column} = ?", (key,)
+                f"SELECT tier FROM {table} WHERE guild_id = ? AND {column} = ?",
+                (self.guild_id, key),
             ).fetchone()
             self.db.conn.execute(
-                f"INSERT INTO {table}({column}, tier, updated_at) VALUES(?, ?, ?) "
-                f"ON CONFLICT({column}) DO UPDATE SET tier = excluded.tier, "
+                f"INSERT INTO {table}(guild_id, {column}, tier, updated_at) VALUES(?, ?, ?, ?) "
+                f"ON CONFLICT(guild_id, {column}) DO UPDATE SET tier = excluded.tier, "
                 "updated_at = excluded.updated_at",
-                (key, tier, int(self.clock())),
+                (self.guild_id, key, tier, int(self.clock())),
             )
         return None if old is None else str(old["tier"])
 
     def _clear(self, table: str, column: str, key: str) -> str | None:
         with self.db.lock:
             old = self.db.conn.execute(
-                f"SELECT tier FROM {table} WHERE {column} = ?", (key,)
+                f"SELECT tier FROM {table} WHERE guild_id = ? AND {column} = ?",
+                (self.guild_id, key),
             ).fetchone()
-            self.db.conn.execute(f"DELETE FROM {table} WHERE {column} = ?", (key,))
+            self.db.conn.execute(
+                f"DELETE FROM {table} WHERE guild_id = ? AND {column} = ?", (self.guild_id, key)
+            )
         return None if old is None else str(old["tier"])

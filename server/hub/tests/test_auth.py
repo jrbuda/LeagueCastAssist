@@ -607,9 +607,9 @@ def test_cli_tier_changes_are_audited(auth_settings, capsys):
     assert f"superadmin {ROOT}: admin" in out
     changes = [a for a in audit_lines(auth_settings) if a["action"] == "permissions.change"]
     assert [(c["target"], c["detail"], c["via"]) for c in changes] == [
-        (f"role:{ROLE_VIEWER}", "unset -> producer", "cli"),
-        (f"user:{ALICE}", "unset -> admin", "cli"),
-        (f"user:{ALICE}", "admin -> unset", "cli"),
+        (f"role:{ROLE_VIEWER}", f"unset -> producer (guild {GUILD})", "cli"),
+        (f"user:{ALICE}", f"unset -> admin (guild {GUILD})", "cli"),
+        (f"user:{ALICE}", f"admin -> unset (guild {GUILD})", "cli"),
     ]
 
 
