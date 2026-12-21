@@ -9,7 +9,8 @@ import logging
 import secrets
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -30,6 +31,8 @@ from league_cast_assist.hub.token_store import TokenStore
 LOGGER = logging.getLogger(__name__)
 
 REFRESH_BELOW_SECONDS = 120
+# The hub sends a keep-alive every 15 s; silence for twice that means the stream is dead.
+STREAM_READ_TIMEOUT = 30
 
 
 @dataclass(frozen=True)
@@ -270,12 +273,32 @@ class HubClient:
             raise HubError(0, UNREACHABLE, "Could not reach the hub.") from None
         if response.is_success:
             return response
+        raise _error_of(response)
+
+    @contextmanager
+    def stream(self, path: str) -> Iterator[httpx.Response]:
+        """An authorized streaming ``GET``; the body is read as it arrives."""
+        url = f"{self._base_url}{path}"
+        headers = {"Authorization": f"Bearer {self.access_token()}"}
+        timeout = httpx.Timeout(10, read=STREAM_READ_TIMEOUT)
         try:
-            body = response.json()
-            error = HubError(response.status_code, str(body["error"]), str(body["detail"]))
-        except (ValueError, KeyError, TypeError):
-            error = _bad_response(response)
-        raise error
+            with self._http.stream("GET", url, headers=headers, timeout=timeout) as response:
+                if not response.is_success:
+                    response.read()
+                    raise _error_of(response)
+                yield response
+        except httpx.HTTPError as exc:
+            LOGGER.warning("Hub stream %s failed: %s", path, type(exc).__name__)
+            raise HubError(0, UNREACHABLE, "Could not reach the hub.") from None
+
+
+def _error_of(response: httpx.Response) -> HubError:
+    try:
+        body = response.json()
+        extra = {k: v for k, v in body.items() if k not in ("ok", "error", "detail")}
+        return HubError(response.status_code, str(body["error"]), str(body["detail"]), extra)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return _bad_response(response)
 
 
 def _bad_response(response: httpx.Response) -> HubError:
