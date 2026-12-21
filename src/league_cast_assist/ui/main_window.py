@@ -1221,6 +1221,7 @@ class MainWindow(QMainWindow):
                 # Waited for: a refresh cut short would lose the new refresh token.
                 self._hub.worker,
                 self._control_page.worker,
+                self._control_page.admin_page.worker,
             )
             if thread is not None and thread.isRunning()
         ]

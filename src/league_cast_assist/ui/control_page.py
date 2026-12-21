@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from league_cast_assist.hub.claims import ENDED, RENEW_FAILING, ClaimSession
 from league_cast_assist.hub.errors import HubError
 from league_cast_assist.hub.resources import ResourceWatcher
+from league_cast_assist.ui.admin_page import AdminPage, is_admin
 from league_cast_assist.ui.hub_session import HubCall, HubSession
 
 LOGGER = logging.getLogger(__name__)
@@ -83,6 +84,9 @@ class ControlPage(QWidget):
         layout.addWidget(self._test_bar)
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_claim_tab(), "Claim")
+        self.admin_page = AdminPage(hub)
+        self.tabs.addTab(self.admin_page, "Admin")
+        self.tabs.currentChanged.connect(self._on_sub_tab)
         layout.addWidget(self.tabs, 1)
         self._on_hub_changed()
 
@@ -171,6 +175,12 @@ class ControlPage(QWidget):
             self._test_bar.setText(f"TEST SERVER: {name}")
         self._test_bar.setVisible(bool(test))
 
+        admin_index = self.tabs.indexOf(self.admin_page)
+        admin = signed_in and is_admin(self._hub)
+        self.tabs.setTabVisible(admin_index, admin)
+        if not admin and self.tabs.currentIndex() == admin_index:
+            self.tabs.setCurrentIndex(0)
+
         if self._active and signed_in and client.user is not None:
             self._watcher.start()
             if not self._channels:
@@ -178,6 +188,10 @@ class ControlPage(QWidget):
         elif not signed_in or not self._active:
             self._watcher.stop()
         self._render()
+
+    def _on_sub_tab(self, index: int) -> None:
+        if self.tabs.widget(index) is self.admin_page:
+            self.admin_page.refresh()  # every table, each time it is opened
 
     def _on_doc(self, doc: dict[str, Any]) -> None:
         self._doc = doc
