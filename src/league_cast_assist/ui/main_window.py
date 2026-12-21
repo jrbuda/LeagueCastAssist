@@ -150,6 +150,10 @@ class MainWindow(QMainWindow):
         self._media_thread: QThread | None = None
         self._media_worker = None
         self._media_sync_pending = False
+        # A launch sync that waited for the producer to sign in (contract §11.4).
+        self._media_sync_after_sign_in = False
+        self._hub.changed.connect(self._on_hub_changed_for_music)
+        self._on_hub_changed_for_music()
         if (
             self._settings.catalog.sync_on_launch
             and self._settings.catalog.base_url.strip()
@@ -255,6 +259,7 @@ class MainWindow(QMainWindow):
         self._music_page.status_message.connect(self.statusBar().showMessage)
         self._music_page.settings_changed.connect(self._persist_settings)
         self._music_page.request_media_download.connect(self.open_media_download)
+        self._music_page.request_sign_in.connect(lambda: SignInPrompt(self._hub, self).exec())
         self._music_page.track_changed.connect(self._on_track_changed)
         self._playback.position_changed.connect(self._on_music_position)
         self._playback.state_changed.connect(self._on_music_state)
@@ -503,6 +508,9 @@ class MainWindow(QMainWindow):
             return
         if self._media_thread is not None:
             return
+        if not self._hub.client.signed_in:
+            self._media_sync_after_sign_in = True  # runs once the producer signs in
+            return
         if self._activity.in_game:
             # A launch sync during a game would compete with the cast.
             self._media_sync_pending = True
@@ -514,13 +522,26 @@ class MainWindow(QMainWindow):
         if self._media_thread is not None:
             self.statusBar().showMessage("A media sync is already running.", 4000)
             return
+        if not self._hub.client.signed_in:
+            self.statusBar().showMessage("Sign in to sync music.", 6000)
+            return
         self._run_media_sync(silent=False)
+
+    def _on_hub_changed_for_music(self) -> None:
+        signed_in = self._hub.client.signed_in
+        self._music_page.set_sign_in_needed(not signed_in)
+        if signed_in and self._media_sync_after_sign_in and not self._hub.busy:
+            self._media_sync_after_sign_in = False
+            self._start_launch_sync()
 
     def _run_media_sync(self, silent: bool) -> None:
         self._media_silent = silent
         self.statusBar().showMessage("Checking the music library…")
         thread, worker = start_catalog_download_worker(
-            self._settings, self._media_root, music_db_path()
+            self._settings,
+            self._media_root,
+            music_db_path(),
+            access_token=self._hub.client.access_token,
         )
         self._media_thread = thread
         self._media_worker = worker
@@ -830,7 +851,7 @@ class MainWindow(QMainWindow):
             self._offer_sign_in()
 
     def open_media_download(self) -> None:
-        dialog = MediaDownloadDialog(self._settings, music_db_path(), self)
+        dialog = MediaDownloadDialog(self._settings, music_db_path(), self, self._hub.client)
         dialog.exec()
         self._settings.catalog.base_url = dialog.settings.catalog.base_url
         self._settings.catalog.manifest = dialog.settings.catalog.manifest

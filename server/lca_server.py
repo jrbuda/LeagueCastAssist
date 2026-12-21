@@ -7,10 +7,11 @@ Serves the music library described by ``manifest.json`` under ``lca.budaslounge.
     GET /media/<relative-path>         token      the bytes (Range/ETag aware)
     GET /                              no token   small service banner
 
-Auth is a door, not a lock: the client ships the credential, so this only has to
-keep casual scrapers out. Tokens are stored as sha256 hashes in ``tokens.json``
-with labels and an ``enabled`` flag, so revoking or rotating never needs a
-redeploy (send SIGHUP after editing, or restart the service).
+Auth: a hub access token (``Authorization: Bearer <jwt>``) with ``aud`` including
+``media`` and the ``media:read`` scope, verified offline against the hub's JWKS
+(integration contract §3.1, §3.5). While ``LCA_LEGACY_TOKENS=1`` the old shared
+tokens also work; they are stored as sha256 hashes in ``tokens.json`` with labels
+and an ``enabled`` flag (send SIGHUP after editing, or restart the service).
 
 Run directly (waitress if available, otherwise Flask's server):
 
@@ -27,6 +28,9 @@ Configuration (environment, or the systemd EnvironmentFile):
     LCA_RATE_REQUESTS       default 120   requests per minute per IP
     LCA_RATE_BURST          default 60    burst allowance per IP
     LCA_MAX_CONCURRENT      default 3     simultaneous media downloads per IP
+    LCA_HUB_JWKS_URL        default http://127.0.0.1:38060/hub/.well-known/jwks.json
+    LCA_HUB_ISSUER          default https://lca.budaslounge.com/hub   exact ``iss``
+    LCA_LEGACY_TOKENS       default 1     0 = only hub tokens work
 """
 
 from __future__ import annotations
@@ -41,11 +45,14 @@ import secrets
 import signal
 import threading
 import time
+import urllib.request
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
+import jwt
 from flask import Flask, Response, jsonify, request, send_file
+from jwt.algorithms import OKPAlgorithm
 
 SERVICE_NAME = "lca"
 API_VERSION = 1
@@ -62,6 +69,17 @@ PORT = int(os.environ.get("LCA_PORT", "38030"))
 RATE_REQUESTS = int(os.environ.get("LCA_RATE_REQUESTS", "120"))
 RATE_BURST = int(os.environ.get("LCA_RATE_BURST", "60"))
 MAX_CONCURRENT = int(os.environ.get("LCA_MAX_CONCURRENT", "3"))
+HUB_JWKS_URL = os.environ.get(
+    "LCA_HUB_JWKS_URL", "http://127.0.0.1:38060/hub/.well-known/jwks.json"
+)
+HUB_ISSUER = os.environ.get("LCA_HUB_ISSUER", "https://lca.budaslounge.com/hub")
+LEGACY_TOKENS = os.environ.get("LCA_LEGACY_TOKENS", "1").strip() != "0"
+
+AUDIENCE = "media"
+READ_SCOPE = "media:read"
+JWKS_TTL = 300  # contract §3.1: cache 5 minutes ...
+JWKS_MIN_GAP = 10  # ... and never fetch more than once per 10 s
+CLOCK_SKEW = 30
 
 MEDIA_TYPES = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".jpg", ".jpeg", ".png"}
 
@@ -149,6 +167,91 @@ class TokenStore:
 
 
 TOKENS = TokenStore(TOKENS_FILE)
+
+
+# ── hub tokens ─────────────────────────────────────────────────────────────
+def fetch_jwks(url: str) -> dict:
+    with urllib.request.urlopen(url, timeout=5) as response:  # noqa: S310 (configured URL)
+        return json.loads(response.read().decode("utf-8"))
+
+
+class HubKeys:
+    """The hub's public keys by ``kid``: cached 5 min, refetched at once for an unknown
+    ``kid``, never more than once per 10 s; the last good set survives a failed fetch."""
+
+    def __init__(self, url: str, fetch=fetch_jwks, clock=time.monotonic) -> None:  # noqa: ANN001
+        self._url = url
+        self._fetch = fetch
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._keys: dict[str, object] = {}
+        self._fetched_at: float | None = None
+        self._tried_at: float | None = None
+
+    def key_for(self, kid: str) -> object | None:
+        with self._lock:
+            now = self._clock()
+            stale = self._fetched_at is None or now - self._fetched_at >= JWKS_TTL
+            may_try = self._tried_at is None or now - self._tried_at >= JWKS_MIN_GAP
+            if (stale or kid not in self._keys) and may_try:
+                self._refetch(now)
+            return self._keys.get(kid)
+
+    def _refetch(self, now: float) -> None:
+        self._tried_at = now
+        try:
+            keys = {}
+            for jwk in self._fetch(self._url).get("keys", []):
+                if jwk.get("kty") == "OKP" and jwk.get("crv") == "Ed25519" and jwk.get("kid"):
+                    keys[str(jwk["kid"])] = OKPAlgorithm.from_jwk(json.dumps(jwk))
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("hub JWKS fetch failed: %s", type(exc).__name__)
+            return
+        self._keys, self._fetched_at = keys, now
+
+
+HUB_KEYS = HubKeys(HUB_JWKS_URL)
+
+
+class Refused(Exception):
+    def __init__(self, status: int, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.status, self.code, self.detail = status, code, detail
+
+
+def looks_like_jwt(token: str) -> bool:
+    return token.count(".") == 2
+
+
+def verify_hub_token(token: str) -> dict:
+    """Contract §3.5 for a read-only route; returns the claims or raises ``Refused``."""
+    invalid = Refused(401, "token_invalid", "The token is not valid.")
+    try:
+        header = jwt.get_unverified_header(token)
+    except jwt.PyJWTError:
+        raise invalid from None
+    if header.get("alg") != "EdDSA" or not header.get("kid"):
+        raise invalid
+    key = HUB_KEYS.key_for(str(header["kid"]))
+    if key is None:
+        raise invalid
+    try:
+        claims = jwt.decode(
+            token,
+            key,
+            algorithms=["EdDSA"],
+            audience=AUDIENCE,
+            issuer=HUB_ISSUER,
+            leeway=CLOCK_SKEW,
+            options={"require": ["exp", "iss", "aud", "sub"]},
+        )
+    except jwt.PyJWTError:
+        raise invalid from None
+    if claims.get("typ") not in ("access", "claim"):
+        raise invalid
+    if READ_SCOPE not in (claims.get("scopes") or []):
+        raise Refused(403, "not_permitted", "This needs the media:read scope.")
+    return claims
 
 
 # ── manifest ───────────────────────────────────────────────────────────────
@@ -265,8 +368,21 @@ def presented_token() -> str:
     return ""
 
 
-def unauthorized(detail: str = "Missing or invalid token.") -> Response:
-    return jsonify({"error": "unauthorized", "detail": detail}), 401
+def refused(status: int, code: str, detail: str) -> Response:
+    return jsonify({"ok": False, "error": code, "detail": detail}), status
+
+
+def identify(token: str) -> str:
+    """Who is asking, for the log; raises ``Refused`` (contract §3.5, §7)."""
+    if not token:
+        raise Refused(401, "token_missing", "Sign in to LeagueCastAssist to get music.")
+    if looks_like_jwt(token):
+        claims = verify_hub_token(token)
+        return f"hub:{claims['sub']}"
+    token_id = TOKENS.identify(token) if LEGACY_TOKENS else None
+    if token_id is None:
+        raise Refused(401, "token_invalid", "Sign in to LeagueCastAssist to get music.")
+    return token_id
 
 
 def guard(require_token: bool) -> Response | None:
@@ -274,10 +390,11 @@ def guard(require_token: bool) -> Response | None:
     if not LIMITER.allow_request(ip):
         return jsonify({"error": "rate_limited", "detail": "Too many requests."}), 403
     if require_token:
-        token_id = TOKENS.identify(presented_token())
-        if token_id is None:
-            LOGGER.info("denied ip=%s path=%s", ip, request.path)
-            return unauthorized("Missing or invalid token. Update LeagueCastAssist.")
+        try:
+            token_id = identify(presented_token())
+        except Refused as exc:
+            LOGGER.info("denied ip=%s path=%s reason=%s", ip, request.path, exc.code)
+            return refused(exc.status, exc.code, exc.detail)
         request.environ["lca.token_id"] = token_id
     return None
 

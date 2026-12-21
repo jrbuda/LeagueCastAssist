@@ -33,6 +33,10 @@ dev = [
   # Pinned to a minor: CI installs this range, and a newer ruff can add rules
   # that fail a previously green tree (UP042 did exactly that on 0.17).
   "ruff>=0.17,<0.18",
+  # For tests/test_media_server_auth.py: the media server (server/lca_server.py) runs
+  # on Flask and verifies hub tokens with PyJWT (python3-jwt 2.3 on Ubuntu 22.04).
+  "flask>=2.0,<4",
+  "PyJWT[crypto]>=2.3,<3",
 ]
 packaging = [
   "pyinstaller>=6.8,<7.0",

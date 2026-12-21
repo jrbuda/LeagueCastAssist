@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal, Slot
@@ -410,12 +411,14 @@ class CatalogDownloadWorker(QObject):
         media_root: Path,
         library_db_path: Path,
         verify_only: bool = False,
+        access_token: Callable[[], str] | None = None,
     ) -> None:
         super().__init__()
         self._settings = settings
         self._media_root = media_root
         self._library_db_path = library_db_path
         self._verify_only = verify_only
+        self._access_token = access_token
         self._cancelled = False
 
     @Slot()
@@ -440,7 +443,7 @@ class CatalogDownloadWorker(QObject):
             self.finished.emit()
 
     async def _run_async(self):  # noqa: ANN202
-        catalog = MediaCatalog(self._settings.catalog, self._media_root)
+        catalog = MediaCatalog(self._settings.catalog, self._media_root, self._access_token)
         report = await catalog.sync(
             progress=self.progress_updated.emit,
             cancel=lambda: self._cancelled,
@@ -465,9 +468,12 @@ def start_catalog_download_worker(
     media_root: Path,
     library_db_path: Path,
     verify_only: bool = False,
+    access_token: Callable[[], str] | None = None,
 ) -> tuple[QThread, CatalogDownloadWorker]:
     thread = QThread()
-    worker = CatalogDownloadWorker(settings, media_root, library_db_path, verify_only)
+    worker = CatalogDownloadWorker(
+        settings, media_root, library_db_path, verify_only, access_token
+    )
     worker.moveToThread(thread)
     thread.started.connect(worker.run)
     worker.finished.connect(thread.quit)

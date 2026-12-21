@@ -21,6 +21,7 @@ from pathlib import Path
 import httpx
 
 from league_cast_assist.config import CatalogSettings
+from league_cast_assist.hub.errors import NOT_SIGNED_IN, HubError
 from league_cast_assist.music.models import MediaManifest, MediaTrack
 
 LOGGER = logging.getLogger(__name__)
@@ -34,6 +35,12 @@ ORPHAN_DIR = "_orphaned"
 
 ProgressCallback = Callable[[str, int, int], None]
 CancelCallback = Callable[[], bool]
+
+SIGN_IN_HINT = "Sign in to sync music."
+NO_MUSIC_ACCESS = (
+    "Your roles in The Archives do not include music. Ask an admin for the viewer "
+    "tier or higher."
+)
 
 MANIFEST_HINT = (
     "No media server is configured yet. Tracks and artwork can still be placed "
@@ -84,9 +91,16 @@ class SyncReport:
 
 
 class MediaCatalog:
-    def __init__(self, catalog: CatalogSettings, media_root: Path) -> None:
+    def __init__(
+        self,
+        catalog: CatalogSettings,
+        media_root: Path,
+        access_token: Callable[[], str] | None = None,
+    ) -> None:
         self._catalog = catalog
         self._media_root = media_root
+        # The hub access token (contract §11.4); called per request so it stays fresh.
+        self._access_token = access_token
 
     # ── configuration ──────────────────────────────────────────────────────
     @property
@@ -112,14 +126,18 @@ class MediaCatalog:
 
     def _headers(self) -> dict[str, str]:
         headers = {
-            "X-LCA-Client": f"lca/{client_version()}",
             # Cloudflare challenges the default python-httpx user agent, so the
             # app identifies itself like a browser-adjacent client would.
             "User-Agent": f"LeagueCastAssist/{client_version()}",
         }
-        token = self._catalog.token.strip()
-        if token:
-            headers["X-LCA-Token"] = token
+        if self._access_token is None:
+            raise CatalogError(SIGN_IN_HINT)
+        try:
+            token = self._access_token()
+        except HubError as exc:
+            signed_out = exc.code in (NOT_SIGNED_IN, "token_invalid", "gate_refused")
+            raise CatalogError(SIGN_IN_HINT if signed_out else exc.detail) from None
+        headers["Authorization"] = f"Bearer {token}"
         return headers
 
     # ── server info ────────────────────────────────────────────────────────
@@ -145,7 +163,9 @@ class MediaCatalog:
                 response.raise_for_status()
                 payload = response.json()
         except httpx.HTTPStatusError as exc:
-            raise CatalogError(self._status_message(exc.response.status_code, url)) from exc
+            response = exc.response
+            message = self._status_message(response.status_code, url, _error_code(response))
+            raise CatalogError(message) from exc
         except httpx.HTTPError as exc:
             raise CatalogError(f"Could not reach the media server: {exc}") from exc
         except ValueError as exc:
@@ -157,13 +177,11 @@ class MediaCatalog:
             raise CatalogError(f"Media manifest failed validation: {exc}") from exc
 
     @staticmethod
-    def _status_message(status: int, url: str) -> str:
+    def _status_message(status: int, url: str, code: str = "") -> str:
         if status == 401:
-            return (
-                "The media server rejected this copy's access token. Update "
-                "LeagueCastAssist, or paste the current token in Settings → "
-                "Media Server."
-            )
+            return "The media server did not accept your sign-in. Sign in again to sync music."
+        if code == "not_permitted":
+            return NO_MUSIC_ACCESS
         if status == 403:
             return (
                 "The media server is limiting this connection (too many requests "
@@ -285,7 +303,11 @@ class MediaCatalog:
                     "GET", self.media_url(relative), headers=self._headers()
                 ) as response:
                     if response.status_code in {401, 403}:
-                        raise CatalogError(self._status_message(response.status_code, relative))
+                        await response.aread()
+                        code = _error_code(response)
+                        raise CatalogError(
+                            self._status_message(response.status_code, relative, code)
+                        )
                     response.raise_for_status()
                     with temp.open("wb") as handle:
                         async for chunk in response.aiter_bytes(CHUNK_SIZE):
@@ -358,3 +380,12 @@ def manifest_to_rows(manifest: MediaManifest) -> list[dict]:
 
 def required_files(manifest: MediaManifest) -> list[MediaTrack]:
     return list(manifest.tracks)
+
+
+def _error_code(response: httpx.Response) -> str:
+    """The contract §7 ``error`` of a refusal, or "" if the body is not that shape."""
+    try:
+        body = response.json()
+    except ValueError:
+        return ""
+    return str(body.get("error", "")) if isinstance(body, dict) else ""
