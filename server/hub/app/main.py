@@ -1,0 +1,148 @@
+"""LCA Hub application (``uvicorn app.main:app``).
+
+Routes, all under ``/hub`` (Apache forwards the prefix unchanged)::
+
+    GET /hub/health                  liveness and the active key id
+    GET /hub/.well-known/jwks.json   public signing keys (contract §3.1)
+    GET /hub/channels                configured Twitch channels (contract §5.1)
+
+Nothing touches the filesystem until start-up (the lifespan), so importing this
+module in tests is safe.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import os
+import time
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from logging.handlers import TimedRotatingFileHandler
+
+from fastapi import APIRouter, FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from . import __version__, audit, errors
+from .config import Settings
+from .db import Database
+from .keys import KeyStore
+
+log = logging.getLogger("lca.hub")
+
+AUDIT_PRUNE_INTERVAL = 24 * 60 * 60
+
+
+def _setup_logging(log_dir: str) -> logging.Handler:
+    os.makedirs(log_dir, exist_ok=True)
+    handler = TimedRotatingFileHandler(
+        os.path.join(log_dir, "hub.log"),
+        when="midnight",
+        backupCount=14,
+        encoding="utf-8",
+        utc=True,
+    )
+    formatter = logging.Formatter(
+        "%(asctime)sZ %(levelname)s %(name)s %(message)s", datefmt="%Y-%m-%dT%H:%M:%S"
+    )
+    formatter.converter = time.gmtime  # UTC, like the audit log and key ids
+    handler.setFormatter(formatter)
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    return handler
+
+
+async def _prune_daily(audit_log: audit.AuditLog) -> None:
+    while True:
+        await asyncio.sleep(AUDIT_PRUNE_INTERVAL)
+        try:
+            audit_log.prune()
+        except OSError:
+            log.exception("audit prune failed")
+
+
+def create_app(
+    settings: Settings | None = None, *, clock: Callable[[], float] = time.time
+) -> FastAPI:
+    settings = settings or Settings()
+    keystore = KeyStore(settings.key_dir, clock=clock)
+    audit_log = audit.AuditLog(settings.audit_dir, clock=clock)
+    database = Database(settings.db_path)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        handler = _setup_logging(settings.log_dir)
+        try:
+            database.open()
+            audit.configure(audit_log)
+            try:
+                kid = keystore.ensure_initial_key()
+            except OSError:
+                log.exception("could not create or load the signing key")
+                kid = None
+            if kid is None:
+                log.error("no active signing key; /hub/health answers 503")
+            try:
+                audit_log.prune()
+            except OSError:
+                log.exception("audit prune failed")
+            pruner = asyncio.create_task(_prune_daily(audit_log))
+            log.info("hub %s started", __version__)
+            try:
+                yield
+            finally:
+                pruner.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await pruner
+        finally:
+            database.close()
+            log.removeHandler(handler)
+            handler.close()
+
+    app = FastAPI(
+        title="LCA Hub",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.state.settings = settings
+    app.state.keys = keystore
+    app.state.audit = audit_log
+    app.state.db = database
+    errors.install(app)
+
+    router = APIRouter(prefix="/hub")
+
+    @router.get("/health")
+    def health(request: Request) -> JSONResponse:
+        kid = request.app.state.keys.active_kid()
+        if kid is None:
+            return errors.error_response(
+                503, "no_signing_key", "The hub has no active signing key."
+            )
+        return JSONResponse({"ok": True, "version": __version__, "active_kid": kid})
+
+    @router.get("/.well-known/jwks.json")
+    def jwks(request: Request) -> JSONResponse:
+        key_set = request.app.state.keys.jwks()
+        if not key_set["keys"]:
+            return errors.error_response(
+                503,
+                "no_signing_key",
+                "The hub has no published signing key.",
+                headers={"Cache-Control": "no-store"},
+            )
+        return JSONResponse(key_set, headers={"Cache-Control": "max-age=300"})
+
+    @router.get("/channels")
+    def channels(request: Request) -> JSONResponse:
+        return JSONResponse({"channels": list(request.app.state.settings.channels)})
+
+    app.include_router(router)
+    return app
+
+
+app = create_app()
