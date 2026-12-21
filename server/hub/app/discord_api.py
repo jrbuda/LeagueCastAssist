@@ -27,6 +27,12 @@ class DiscordUser:
     name: str
 
 
+@dataclass(frozen=True)
+class Member:
+    name: str
+    roles: list[str]
+
+
 class DiscordClient:
     def __init__(self, settings: Settings, http: httpx.Client) -> None:
         self.settings = settings
@@ -78,8 +84,8 @@ class DiscordClient:
         name = data.get("global_name") or data.get("username") or user_id
         return DiscordUser(id=user_id, name=str(name))
 
-    def member_roles(self, user_id: str) -> list[str] | None:
-        """The member's role ids in the hub guild, or ``None`` if not a member."""
+    def member(self, user_id: str) -> Member | None:
+        """The user's name and role ids in the hub guild, or ``None`` if not a member."""
         try:
             resp = self.http.get(
                 f"{API}/guilds/{self.settings.discord_guild_id}/members/{user_id}",
@@ -91,5 +97,7 @@ class DiscordClient:
             return None
         if resp.status_code != 200:
             raise DiscordError(f"member lookup returned {resp.status_code}")
-        roles = resp.json().get("roles", [])
-        return [str(role) for role in roles]
+        data = resp.json()
+        user = data.get("user") or {}
+        name = user.get("global_name") or user.get("username") or user_id
+        return Member(name=str(name), roles=[str(role) for role in data.get("roles", [])])

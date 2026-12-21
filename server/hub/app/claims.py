@@ -390,6 +390,7 @@ class ClaimStore:
                         "user_id": holder.user_id,
                         "name": holder.name,
                         "channel": holder.channel,
+                        "via": holder.via,
                         "expires_at": holder.expires_at,
                     },
                 }
