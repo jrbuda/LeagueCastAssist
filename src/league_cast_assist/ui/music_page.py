@@ -48,6 +48,7 @@ class MusicPage(QWidget):
     settings_changed = Signal()
     request_media_download = Signal()
     request_settings = Signal()
+    request_sign_in = Signal()
 
     def __init__(
         self,
@@ -71,10 +72,28 @@ class MusicPage(QWidget):
         self.refresh_all()
 
     # ── construction ───────────────────────────────────────────────────────
+    def _build_sign_in_bar(self) -> QFrame:
+        """Shown while signed out: music sync needs the hub sign-in (contract §11.4)."""
+        self._sign_in_bar = QFrame()
+        self._sign_in_bar.setObjectName("SignInBar")
+        layout = QHBoxLayout(self._sign_in_bar)
+        layout.setContentsMargins(10, 4, 10, 4)
+        label = QLabel("Sign in to sync music")
+        layout.addWidget(label, 1)
+        self._sign_in_button = QPushButton("Sign in with Discord")
+        self._sign_in_button.clicked.connect(self.request_sign_in.emit)
+        layout.addWidget(self._sign_in_button)
+        self._sign_in_bar.hide()
+        return self._sign_in_bar
+
+    def set_sign_in_needed(self, needed: bool) -> None:
+        self._sign_in_bar.setVisible(needed)
+
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 6, 0, 0)
         root.setSpacing(6)
+        root.addWidget(self._build_sign_in_bar())
         root.addWidget(self._build_now_playing())
         root.addLayout(self._build_transport())
         root.addWidget(self._build_body(), 1)

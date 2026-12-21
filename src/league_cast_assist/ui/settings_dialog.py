@@ -466,14 +466,6 @@ class SettingsDialog(QDialog):
         self._catalog_manifest = QLineEdit(self.settings.catalog.manifest)
         self._catalog_manifest.setPlaceholderText("music/manifest.json")
         form.addRow("Manifest file", self._catalog_manifest)
-        self._catalog_token = QLineEdit(self.settings.catalog.token)
-        self._catalog_token.setPlaceholderText("LCA-…")
-        self._catalog_token.setEchoMode(QLineEdit.EchoMode.Password)
-        self._catalog_token.setToolTip(
-            "Ships with the app. Paste a newer value only if the server rejects "
-            "this build's access."
-        )
-        form.addRow("Access token", self._catalog_token)
         layout.addLayout(form)
 
         self._sync_on_launch = QCheckBox("Check the library on launch")
@@ -631,7 +623,8 @@ class SettingsDialog(QDialog):
 
     def _open_media_dialog(self) -> None:
         self._accept_settings_without_closing()
-        dialog = MediaDownloadDialog(self.settings, music_db_path(), self)
+        hub = self._hub.client if self._hub is not None else None
+        dialog = MediaDownloadDialog(self.settings, music_db_path(), self, hub)
         if dialog.exec():
             self.settings = dialog.settings
             self._catalog_url.setText(self.settings.catalog.base_url)
@@ -774,7 +767,6 @@ class SettingsDialog(QDialog):
         self.settings.catalog.manifest = (
             self._catalog_manifest.text().strip() or "music/manifest.json"
         )
-        self.settings.catalog.token = self._catalog_token.text().strip()
         self.settings.catalog.sync_on_launch = self._sync_on_launch.isChecked()
 
         telestrator = self.settings.telestrator

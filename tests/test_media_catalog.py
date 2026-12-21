@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from league_cast_assist.config import CatalogSettings
+from league_cast_assist.hub.errors import NOT_SIGNED_IN, HubError
 from league_cast_assist.music.catalog import CatalogError, MediaCatalog, manifest_to_rows
 from league_cast_assist.music.models import MediaManifest, MediaTrack
 
@@ -90,7 +91,7 @@ def test_defaults_point_at_the_live_server() -> None:
     assert settings.manifest == "music/manifest.json"
     assert settings.media_prefix == "media"
     assert settings.sync_on_launch is True
-    assert settings.token.startswith("LCA-")
+    assert not hasattr(settings, "token")  # the shared token is gone (contract §11.4)
 
 
 def test_manifest_url_joins_base_and_manifest(tmp_path: Path) -> None:
@@ -156,7 +157,7 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
 
 def test_sync_downloads_files_and_is_idempotent(media_server: str, tmp_path: Path) -> None:
     media_root = tmp_path / "media"
-    catalog = MediaCatalog(CatalogSettings(base_url=media_server), media_root)
+    catalog = MediaCatalog(CatalogSettings(base_url=media_server), media_root, hub_token)
 
     report = asyncio.run(catalog.sync())
     assert report.downloaded == 2
@@ -174,7 +175,7 @@ def test_sync_replaces_a_corrupted_file(media_server: str, tmp_path: Path) -> No
     media_root = tmp_path / "media"
     (media_root / "music").mkdir(parents=True)
     (media_root / "music" / "One.mp3").write_bytes(b"corrupted")
-    catalog = MediaCatalog(CatalogSettings(base_url=media_server), media_root)
+    catalog = MediaCatalog(CatalogSettings(base_url=media_server), media_root, hub_token)
 
     report = asyncio.run(catalog.sync())
     assert report.downloaded == 2
@@ -183,7 +184,7 @@ def test_sync_replaces_a_corrupted_file(media_server: str, tmp_path: Path) -> No
 
 def test_verify_only_reports_missing_files(media_server: str, tmp_path: Path) -> None:
     media_root = tmp_path / "media"
-    catalog = MediaCatalog(CatalogSettings(base_url=media_server), media_root)
+    catalog = MediaCatalog(CatalogSettings(base_url=media_server), media_root, hub_token)
 
     report = asyncio.run(catalog.sync(verify_only=True))
     assert report.downloaded == 0
@@ -193,7 +194,7 @@ def test_verify_only_reports_missing_files(media_server: str, tmp_path: Path) ->
 
 def test_cancel_aborts_without_leaving_part_files(media_server: str, tmp_path: Path) -> None:
     media_root = tmp_path / "media"
-    catalog = MediaCatalog(CatalogSettings(base_url=media_server), media_root)
+    catalog = MediaCatalog(CatalogSettings(base_url=media_server), media_root, hub_token)
 
     with pytest.raises(CatalogError):
         asyncio.run(catalog.sync(cancel=lambda: True))
@@ -207,13 +208,32 @@ def test_missing_manifest_is_reported(tmp_path: Path) -> None:
         asyncio.run(catalog.fetch_manifest())
 
 
-def test_token_and_client_headers_are_sent(media_server: str, tmp_path: Path) -> None:
-    catalog = MediaCatalog(
-        CatalogSettings(base_url=media_server, token="LCA-test-token"), tmp_path
-    )
+def hub_token() -> str:
+    return "hub-access-token"
+
+
+def test_the_hub_access_token_is_sent(media_server: str, tmp_path: Path) -> None:
+    catalog = MediaCatalog(CatalogSettings(base_url=media_server), tmp_path, hub_token)
     asyncio.run(catalog.fetch_manifest())
-    assert _QuietHandler.seen_headers.get("x-lca-token") == "LCA-test-token"
-    assert _QuietHandler.seen_headers.get("x-lca-client", "").startswith("lca/")
+    assert _QuietHandler.seen_headers.get("authorization") == "Bearer hub-access-token"
+    assert "x-lca-token" not in _QuietHandler.seen_headers
+    assert _QuietHandler.seen_headers.get("user-agent", "").startswith("LeagueCastAssist/")
+
+
+def test_signed_out_never_reaches_the_server(media_server: str, tmp_path: Path) -> None:
+    _QuietHandler.seen_headers = {}
+    catalog = MediaCatalog(CatalogSettings(base_url=media_server), tmp_path)
+    with pytest.raises(CatalogError, match="Sign in to sync music"):
+        asyncio.run(catalog.fetch_manifest())
+
+    def signed_out() -> str:
+        raise HubError(0, NOT_SIGNED_IN, "Not signed in.")
+
+    catalog = MediaCatalog(CatalogSettings(base_url=media_server), tmp_path, signed_out)
+    with pytest.raises(CatalogError, match="Sign in to sync music"):
+        asyncio.run(catalog.sync())
+    assert _QuietHandler.seen_headers == {}
+
 
 
 def test_sync_quarantines_files_the_server_no_longer_lists(
@@ -227,7 +247,7 @@ def test_sync_quarantines_files_the_server_no_longer_lists(
     keep = media_root / "music" / "Keep.txt"
     keep.write_text("not media", encoding="utf-8")
 
-    catalog = MediaCatalog(CatalogSettings(base_url=media_server), media_root)
+    catalog = MediaCatalog(CatalogSettings(base_url=media_server), media_root, hub_token)
     report = asyncio.run(catalog.sync())
 
     assert "music/Retired.mp3" in report.orphaned
@@ -245,7 +265,7 @@ def test_quarantine_can_be_skipped(media_server: str, tmp_path: Path) -> None:
     stale = media_root / "music" / "Retired.mp3"
     stale.write_bytes(b"old")
 
-    catalog = MediaCatalog(CatalogSettings(base_url=media_server), media_root)
+    catalog = MediaCatalog(CatalogSettings(base_url=media_server), media_root, hub_token)
     report = asyncio.run(catalog.sync(prune_orphans=False))
 
     assert report.orphaned == []

@@ -70,9 +70,8 @@ class CatalogSettings(BaseModel):
     base_url: str = "https://lca.budaslounge.com"
     manifest: str = "music/manifest.json"
     media_prefix: str = "media"
-    # Ships with the app; rotate on the server and ship a new value. A door, not
-    # a lock - see docs/plans/media-server-plan.md.
-    token: str = "LCA-BuSaUSFtSMRkHtYKYMv_rWOVgQe9BEwtQW8aN_6yTUo"
+    # Music is fetched with the producer's hub access token (contract §11.4). An old
+    # settings file's ``token`` field is ignored on load and dropped on the next save.
     sync_on_launch: bool = True
     # Legacy flag kept so older settings files load; superseded by sync_on_launch.
     auto_check: bool = False

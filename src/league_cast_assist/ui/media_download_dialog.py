@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (
 )
 
 from league_cast_assist.config import AppSettings
-from league_cast_assist.music.catalog import MANIFEST_HINT
+from league_cast_assist.hub.client import HubClient
+from league_cast_assist.music.catalog import MANIFEST_HINT, SIGN_IN_HINT
 from league_cast_assist.music.paths import media_root
 from league_cast_assist.ui.workers import (
     CatalogDownloadWorker,
@@ -30,10 +31,12 @@ class MediaDownloadDialog(QDialog):
         settings: AppSettings,
         library_db_path: Path,
         parent=None,  # noqa: ANN001
+        hub: HubClient | None = None,
     ) -> None:
         super().__init__(parent)
         self.settings = settings.model_copy(deep=True)
         self._library_db_path = library_db_path
+        self._hub = hub
         self._thread = None
         self._worker: CatalogDownloadWorker | None = None
         self.synced = False
@@ -60,20 +63,13 @@ class MediaDownloadDialog(QDialog):
         self._manifest = QLineEdit(self.settings.catalog.manifest)
         self._manifest.setPlaceholderText("music/manifest.json")
         form.addRow("Manifest file", self._manifest)
-        self._token = QLineEdit(self.settings.catalog.token)
-        self._token.setEchoMode(QLineEdit.EchoMode.Password)
-        self._token.setPlaceholderText("LCA-…")
-        self._token.setToolTip(
-            "Ships with the app. Paste a newer value if the server rejects this build."
-        )
-        form.addRow("Access token", self._token)
         folder = QLabel(str(media_root(self.settings)))
         folder.setObjectName("Muted")
         folder.setWordWrap(True)
         form.addRow("Local folder", folder)
         layout.addLayout(form)
 
-        self._status = QLabel("Not started")
+        self._status = QLabel("Not started" if self._signed_in() else SIGN_IN_HINT)
         self._status.setWordWrap(True)
         self._status.setObjectName("Muted")
         layout.addWidget(self._status)
@@ -91,6 +87,8 @@ class MediaDownloadDialog(QDialog):
             "Verify only", QDialogButtonBox.ButtonRole.ActionRole
         )
         self._verify.clicked.connect(lambda: self._start(verify_only=True))
+        for button in (self._download, self._verify):
+            button.setEnabled(self._signed_in())  # music needs the hub sign-in (§11.4)
         self._close = buttons.addButton(QDialogButtonBox.StandardButton.Close)
         self._close.clicked.connect(self._close_clicked)
         layout.addWidget(buttons)
@@ -101,10 +99,12 @@ class MediaDownloadDialog(QDialog):
         self.settings.catalog.manifest = (
             self._manifest.text().strip() or "music/manifest.json"
         )
-        self.settings.catalog.token = self._token.text().strip()
+
+    def _signed_in(self) -> bool:
+        return self._hub is not None and self._hub.signed_in
 
     def _start(self, verify_only: bool) -> None:
-        if self._running():
+        if self._running() or self._hub is None or not self._signed_in():
             return
         self._collect()
         if not self.settings.catalog.base_url:
@@ -122,6 +122,7 @@ class MediaDownloadDialog(QDialog):
             media_root(self.settings),
             self._library_db_path,
             verify_only=verify_only,
+            access_token=self._hub.access_token,
         )
         self._worker.progress_updated.connect(self._on_progress)
         self._worker.sync_finished.connect(self._on_finished)
