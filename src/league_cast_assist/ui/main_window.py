@@ -174,7 +174,9 @@ class MainWindow(QMainWindow):
 
         if start_worker:
             self._start_worker()
-            if shows_hub(self._settings.ui.role) and self._settings.hub.user_id:
+            # Not for someone who just signed in at the first-start prompt.
+            remembered = self._settings.hub.user_id and self._hub.client.user is None
+            if shows_hub(self._settings.ui.role) and remembered:
                 self._hub.resume()
         if self._settings.updates.auto_check and is_frozen_app():
             QTimer.singleShot(2500, self._check_for_updates_auto)

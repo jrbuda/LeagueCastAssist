@@ -139,6 +139,32 @@ def test_signed_in_producers_are_not_asked(qapp, monkeypatch, window_parts, clie
         qapp.processEvents()
 
 
+def test_signing_in_at_first_start_is_not_refreshed_again(
+    qapp, monkeypatch, window_parts, hub  # noqa: ANN001
+) -> None:
+    monkeypatch.setattr("league_cast_assist.ui.hub_session.webbrowser.open", browser)
+
+    class Prompt:
+        def __init__(self, session, *_args) -> None:  # noqa: ANN001, ANN002
+            self.session = session
+
+        def exec(self) -> int:
+            self.session.sign_in()
+            settle(self.session)
+            return 1
+
+    monkeypatch.setattr(main_window, "SignInPrompt", Prompt)
+    window = first_run(monkeypatch, window_parts, "producer")
+    try:
+        assert window._hub.client.user_name == "BigBuda"
+        assert not window._hub.busy
+        assert hub.paths() == ["/auth/token"]
+    finally:
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
 def test_prompt_signs_in_and_closes(qapp, hub, ring, monkeypatch) -> None:  # noqa: ANN001
     monkeypatch.setattr("league_cast_assist.ui.hub_session.webbrowser.open", browser)
     session = HubSession(make_client(hub, ring))
