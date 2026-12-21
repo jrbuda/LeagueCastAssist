@@ -369,6 +369,20 @@ def test_claim_update_release_and_locked_channel(qapp, page, fake) -> None:  # n
     assert not page._claim.isHidden() and page._channel.isEnabled()
 
 
+def test_a_renew_keeps_ticks_waiting_for_update(qapp, page, fake, clock) -> None:  # noqa: ANN001
+    page.claim_session.create(CHANNEL, ["voicebots"])
+    qapp.processEvents()
+    overlay = f"overlay:{CHANNEL}"
+    box(page, overlay).setChecked(True)
+    advance(page.claim_session, clock, 30)
+    qapp.processEvents()
+    assert fake.renews() == 1
+    assert box(page, overlay).isChecked() and page._update.isEnabled()
+    page.claim_session.change([overlay], ["voicebots"])
+    qapp.processEvents()
+    assert not box(page, "voicebots").isChecked() and not page._update.isEnabled()
+
+
 def test_conflict_message_lists_every_conflict(qapp, page, fake) -> None:  # noqa: ANN001
     conflicts = [{"resource": "voicebots", "name": "Ana", "channel": "thearchiveslol2"}]
     fake.create_error = HubError(409, "claimed_by_other", "x", {"conflicts": conflicts})

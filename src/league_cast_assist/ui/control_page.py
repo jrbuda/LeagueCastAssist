@@ -64,6 +64,7 @@ class ControlPage(QWidget):
         self._doc: dict[str, Any] | None = None
         self._channels: list[str] = []
         self._ticked: set[str] = set()
+        self._held: set[str] = set()  # what the ticks were last set from
         self._boxes: dict[str, QCheckBox] = {}
         self._call: HubCall | None = None
         self._message = ""
@@ -201,8 +202,11 @@ class ControlPage(QWidget):
 
     def _on_claim_changed(self) -> None:
         session = self.claim_session
-        if session.live:
-            self._ticked = set(session.resources)
+        held = set(session.resources)
+        if held != self._held:  # a plain renew must not undo ticks waiting for Update
+            self._held = held
+            if held:
+                self._ticked = set(held)
         if self._hub.claim_held != session.live:
             self._hub.claim_held = session.live
             self._hub.changed.emit()  # the Settings server choice follows the claim
