@@ -42,6 +42,7 @@ from league_cast_assist.ui.now_playing_window import NowPlayingWindow
 from league_cast_assist.ui.onboarding import FirstLaunchDialog
 from league_cast_assist.ui.roles import RoleDialog, shows_hub, shows_match, shows_music
 from league_cast_assist.ui.settings_dialog import SettingsDialog
+from league_cast_assist.ui.sign_in_prompt import SignInPrompt
 from league_cast_assist.ui.telestrator_page import TelestratorPage
 from league_cast_assist.ui.workers import (
     DataWorker,
@@ -117,10 +118,11 @@ class MainWindow(QMainWindow):
         self._playback = PlaybackEngine(self)
 
         _was_first_launch_complete = self._settings.first_launch_complete
+        self._hub = self._build_hub_session()
         if show_onboarding:
             self._show_first_launch_if_needed()
-            self._ask_role_if_needed()
-        self._hub = self._build_hub_session()
+            if self._ask_role_if_needed():
+                self._offer_sign_in()
         self._build_ui()
         self._apply_role()
         self._build_menu()
@@ -172,7 +174,9 @@ class MainWindow(QMainWindow):
 
         if start_worker:
             self._start_worker()
-            if shows_hub(self._settings.ui.role) and self._settings.hub.user_id:
+            # Not for someone who just signed in at the first-start prompt.
+            remembered = self._settings.hub.user_id and self._hub.client.user is None
+            if shows_hub(self._settings.ui.role) and remembered:
                 self._hub.resume()
         if self._settings.updates.auto_check and is_frozen_app():
             QTimer.singleShot(2500, self._check_for_updates_auto)
@@ -335,13 +339,20 @@ class MainWindow(QMainWindow):
             self._settings = dialog.settings
             save_settings(self._settings)
 
-    def _ask_role_if_needed(self) -> None:
+    def _ask_role_if_needed(self) -> bool:
+        """True if the role was asked for now."""
         if self._settings.ui.role is not None:
-            return
+            return False
         dialog = RoleDialog(None, self)
         dialog.exec()
         self._settings.ui.role = dialog.role()
         save_settings(self._settings)
+        return True
+
+    def _offer_sign_in(self) -> None:
+        """A producer who just picked the role is asked once; skipping is fine."""
+        if shows_hub(self._settings.ui.role) and not self._hub.client.signed_in:
+            SignInPrompt(self._hub, self).exec()
 
     # ── roles ──────────────────────────────────────────────────────────────
     def _music_enabled(self) -> bool:
@@ -787,6 +798,7 @@ class MainWindow(QMainWindow):
             return
 
         hub_settings = self._settings.hub  # may have changed while the dialog was open
+        old_role = self._settings.ui.role
         self._settings = dialog.settings
         self._settings.hub = hub_settings
         save_settings(self._settings)
@@ -811,6 +823,11 @@ class MainWindow(QMainWindow):
         self._restart_worker()
         if dialog.sync_requested:
             self.sync_media_now()
+        new_role = self._settings.ui.role
+        if new_role == "caster" and old_role != "caster":
+            self._tabs.setCurrentWidget(self._match_page)  # casters start there
+        if not shows_hub(old_role):
+            self._offer_sign_in()
 
     def open_media_download(self) -> None:
         dialog = MediaDownloadDialog(self._settings, music_db_path(), self)
