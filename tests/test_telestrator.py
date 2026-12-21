@@ -63,6 +63,22 @@ def test_parse_state_requires_a_valid_canvas() -> None:
         assert protocol.parse_state(broken) is None
 
 
+def test_chat_text_is_cleaned_and_bounded() -> None:
+    assert protocol.normalise_chat_text("  hello\r\nthere  ") == "hello\nthere"
+    assert protocol.normalise_chat_text("no\x00control\x07chars") == "nocontrolchars"
+    assert protocol.normalise_chat_text("   ") is None
+    assert protocol.normalise_chat_text("x" * (protocol.MAX_CHAT_LENGTH + 1)) is None
+    assert protocol.normalise_chat_text(42) is None
+
+
+def test_chat_targets_are_everyone_a_name_or_invalid() -> None:
+    assert protocol.normalise_chat_target("") == ""
+    assert protocol.normalise_chat_target(None) == ""
+    assert protocol.normalise_chat_target("  alice ") == "alice"
+    assert protocol.normalise_chat_target("not a name") is None
+    assert protocol.normalise_chat_target(7) is None
+
+
 def test_room_codes_are_normalised_for_humans() -> None:
     assert protocol.normalise_room("Friday-Night") == "friday-night"
     assert protocol.normalise_room("  FRIDAY-night  ") == "friday-night"
@@ -96,6 +112,27 @@ def test_publisher_starts_and_stops_cleanly() -> None:
     publisher.stop()
 
     assert publisher.connected is False
+
+
+def test_blank_room_link_keeps_the_name_the_relay_assigned() -> None:
+    """A reconnect must not ask to be numbered again (producer -> producer2)."""
+    from league_cast_assist.telestrator.client import ControlLink
+
+    port = _free_port()
+    relay = RelayServer(port=port)
+    relay.start()
+    link = ControlLink(f"ws://127.0.0.1:{port}/ws", room="auto-chat")
+    link.start()
+    try:
+        deadline = time.monotonic() + 5.0
+        while not link.connected and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert link.connected is True
+        assert link.assigned_name == "producer"
+        assert "id=producer" in link.url
+    finally:
+        link.stop()
+        relay.stop()
 
 
 # ── hub ────────────────────────────────────────────────────────────────────
@@ -201,6 +238,80 @@ def test_broadcast_is_coalesced() -> None:
     asyncio.run(scenario())
 
 
+class _StubSocket:
+    closed = False
+
+    def __init__(self) -> None:
+        self.frames: list[dict] = []
+
+    async def send_str(self, payload: str) -> None:
+        self.frames.append(json.loads(payload))
+
+
+def test_hub_routes_messages_and_keeps_only_room_history() -> None:
+    async def scenario() -> None:
+        hub = TelestratorHub()
+        alice, bob, producer = _StubSocket(), _StubSocket(), _StubSocket()
+        hub.attach_caster("alice", alice)
+        hub.attach_caster("bob", bob)
+        hub.attach_producer("producer", producer)
+
+        assert await hub.handle_chat(
+            {"text": "everyone ready?", "to": ""}, "producer", "control", producer
+        ) is None
+        assert await hub.handle_chat(
+            {"text": "only for bob", "to": "bob"}, "producer", "control", producer
+        ) is None
+
+        room_frames = [frame for frame in alice.frames if frame.get("type") == "chat"]
+        bob_frames = [frame for frame in bob.frames if frame.get("type") == "chat"]
+        producer_frames = [
+            frame for frame in producer.frames if frame.get("type") == "chat"
+        ]
+
+        assert [frame["text"] for frame in room_frames] == ["everyone ready?"]
+        assert [frame["text"] for frame in bob_frames] == [
+            "everyone ready?",
+            "only for bob",
+        ]
+        assert [frame["text"] for frame in producer_frames] == [
+            "everyone ready?",
+            "only for bob",
+        ]
+        assert all(frame["role"] == "producer" for frame in producer_frames)
+        assert [message["text"] for message in hub.messages] == ["everyone ready?"]
+
+    asyncio.run(scenario())
+
+
+def test_hub_rejects_a_direct_message_to_a_missing_peer() -> None:
+    async def scenario() -> None:
+        hub = TelestratorHub()
+        producer = _StubSocket()
+        hub.attach_producer("producer", producer)
+
+        error = await hub.handle_chat(
+            {"text": "hi", "to": "nobody"}, "producer", "control", producer
+        )
+        assert error == "nobody is not in the room"
+        assert not [frame for frame in producer.frames if frame.get("type") == "chat"]
+
+    asyncio.run(scenario())
+
+
+def test_hub_presence_lists_casters_and_producers_not_viewers() -> None:
+    hub = TelestratorHub()
+    hub.attach_caster("alice", object())
+    hub.attach_producer("producer", object())
+    hub.listeners.add(object())
+
+    assert hub.peer_list() == [
+        {"name": "alice", "role": "caster"},
+        {"name": "producer", "role": "producer"},
+    ]
+    assert hub.is_empty() is False
+
+
 # ── registry ───────────────────────────────────────────────────────────────
 def test_registry_keeps_rooms_apart() -> None:
     registry = RoomRegistry()
@@ -290,7 +401,7 @@ def test_relay_at_end_to_end() -> None:
             await control.receive(timeout=5)  # initial snapshot
             await control.send_str(json.dumps({"type": "control", "action": "clear_all"}))
 
-            clear = json.loads((await caster.receive(timeout=5)).data)
+            clear = await _receive_type(caster, "clear")
             assert clear == {"type": "clear", "generation": 1}
 
             cleared = await _receive_layers(viewer, min_strokes=0)
@@ -321,6 +432,21 @@ async def _receive_layers(socket: aiohttp.ClientWebSocketResponse, min_strokes: 
         if len(strokes) >= min_strokes:
             return data
     return last
+
+
+async def _receive_type(
+    socket: aiohttp.ClientWebSocketResponse, kind: str
+) -> dict:
+    """Skip presence/history frames and return the first frame of ``kind``."""
+    deadline = asyncio.get_running_loop().time() + 5.0
+    while asyncio.get_running_loop().time() < deadline:
+        message = await socket.receive(timeout=5)
+        if message.type != aiohttp.WSMsgType.TEXT:
+            continue
+        data = json.loads(message.data)
+        if data.get("type") == kind:
+            return data
+    raise AssertionError(f"never received a {kind!r} frame")
 
 
 def test_rooms_are_isolated() -> None:
@@ -557,3 +683,233 @@ def test_producer_can_remove_a_caster_immediately() -> None:
         asyncio.run(scenario())
     finally:
         relay.stop()
+
+
+async def _collect_frames(
+    socket: aiohttp.ClientWebSocketResponse, seconds: float = 0.6
+) -> list[dict]:
+    """Read text frames for a short window, ignoring socket close frames."""
+    frames: list[dict] = []
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    while True:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return frames
+        try:
+            message = await socket.receive(timeout=remaining)
+        except TimeoutError:
+            return frames
+        if message.type != aiohttp.WSMsgType.TEXT:
+            continue
+        try:
+            data = json.loads(message.data)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            frames.append(data)
+
+
+def test_room_messages_reach_peers_and_replay_on_join() -> None:
+    port = _free_port()
+    relay = RelayServer(port=port)
+    relay.start()
+    base = f"ws://127.0.0.1:{port}/ws"
+
+    async def scenario() -> None:
+        async with aiohttp.ClientSession() as session:
+            caster = await session.ws_connect(
+                f"{base}?role=caster&id=alice&room=chat-room"
+            )
+            await caster.receive_json(timeout=5)  # hello
+
+            control = await session.ws_connect(
+                f"{base}?role=control&id=producer&room=chat-room"
+            )
+            await _collect_frames(control, 0.4)  # hello, snapshot, history, presence
+            await _collect_frames(caster, 0.2)
+
+            await control.send_str(
+                json.dumps({"type": "chat", "text": "two minutes to draft", "to": ""})
+            )
+
+            caster_frames = await _collect_frames(caster)
+            control_frames = await _collect_frames(control)
+            caster_chat = [
+                frame for frame in caster_frames if frame.get("type") == "chat"
+            ]
+            control_chat = [
+                frame for frame in control_frames if frame.get("type") == "chat"
+            ]
+            assert [frame["text"] for frame in caster_chat] == [
+                "two minutes to draft"
+            ]
+            assert [frame["text"] for frame in control_chat] == [
+                "two minutes to draft"
+            ]
+            assert caster_chat[0]["sender"] == "producer"
+            assert caster_chat[0]["role"] == "producer"
+
+            late = await session.ws_connect(
+                f"{base}?role=control&id=producer2&room=chat-room"
+            )
+            late_frames = await _collect_frames(late, 0.6)
+            history = [
+                frame for frame in late_frames if frame.get("type") == "chat_history"
+            ]
+            assert history
+            assert [message["text"] for message in history[0]["messages"]] == [
+                "two minutes to draft"
+            ]
+
+            await late.close()
+            await control.close()
+            await caster.close()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        relay.stop()
+
+
+def test_direct_message_reaches_only_the_named_peer() -> None:
+    port = _free_port()
+    relay = RelayServer(port=port)
+    relay.start()
+    base = f"ws://127.0.0.1:{port}/ws"
+
+    async def scenario() -> None:
+        async with aiohttp.ClientSession() as session:
+            alice = await session.ws_connect(
+                f"{base}?role=caster&id=alice&room=dm-room"
+            )
+            bob = await session.ws_connect(f"{base}?role=caster&id=bob&room=dm-room")
+            control = await session.ws_connect(
+                f"{base}?role=control&id=producer&room=dm-room"
+            )
+            await _collect_frames(control, 0.4)
+            await _collect_frames(alice, 0.3)
+            await _collect_frames(bob, 0.3)
+
+            await control.send_str(
+                json.dumps(
+                    {"type": "chat", "text": "check your audio", "to": "alice"}
+                )
+            )
+
+            alice_frames = await _collect_frames(alice)
+            bob_frames = await _collect_frames(bob)
+            control_frames = await _collect_frames(control)
+
+            assert [
+                frame["text"]
+                for frame in alice_frames
+                if frame.get("type") == "chat"
+            ] == ["check your audio"]
+            assert not [
+                frame for frame in bob_frames if frame.get("type") == "chat"
+            ]
+            assert [
+                frame["text"]
+                for frame in control_frames
+                if frame.get("type") == "chat"
+            ] == ["check your audio"]
+
+            # A direct note is not part of the replay history.
+            late = await session.ws_connect(
+                f"{base}?role=control&id=producer2&room=dm-room"
+            )
+            late_frames = await _collect_frames(late, 0.5)
+            history = [
+                frame for frame in late_frames if frame.get("type") == "chat_history"
+            ]
+            assert history
+            assert history[0]["messages"] == []
+
+            await late.close()
+            await control.close()
+            await bob.close()
+            await alice.close()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        relay.stop()
+
+
+def test_caster_and_producer_may_share_a_display_name() -> None:
+    """The page's room link and the drawing publisher are the same person.
+
+    They connect separately, so a shared name must not look like an impostor
+    and lock the commentator out of drawing.
+    """
+    port = _free_port()
+    relay = RelayServer(port=port)
+    relay.start()
+    base = f"ws://127.0.0.1:{port}/ws"
+
+    async def scenario() -> None:
+        async with aiohttp.ClientSession() as session:
+            control = await session.ws_connect(
+                f"{base}?role=control&id=alice&instance=chat&room=named-room"
+            )
+            await control.receive_json(timeout=5)
+
+            caster = await session.ws_connect(
+                f"{base}?role=caster&id=alice&instance=draw&room=named-room"
+            )
+            hello = await caster.receive_json(timeout=5)
+            assert hello["caster"] == "alice"
+
+            await caster.close()
+            await control.close()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        relay.stop()
+
+
+def test_blank_producer_names_are_numbered_not_refused() -> None:
+    port = _free_port()
+    relay = RelayServer(port=port)
+    relay.start()
+    base = f"ws://127.0.0.1:{port}/ws"
+
+    async def scenario() -> None:
+        async with aiohttp.ClientSession() as session:
+            first = await session.ws_connect(f"{base}?role=control&room=prod-names")
+            first_hello = await first.receive_json(timeout=5)
+            second = await session.ws_connect(f"{base}?role=control&room=prod-names")
+            second_hello = await second.receive_json(timeout=5)
+
+            assert first_hello["producer"] == "producer"
+            assert second_hello["producer"] == "producer2"
+
+            await second.close()
+            await first.close()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        relay.stop()
+
+
+def test_control_page_offers_room_messages() -> None:
+    port = _free_port()
+    relay = RelayServer(port=port)
+    relay.start()
+
+    async def scenario() -> str:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(f"http://127.0.0.1:{port}/control") as response:
+                assert response.status == 200
+                return await response.text()
+
+    try:
+        body = asyncio.run(scenario())
+    finally:
+        relay.stop()
+
+    assert "Room messages" in body
+    assert "sendMessage" in body

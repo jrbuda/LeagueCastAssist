@@ -24,12 +24,19 @@ import hmac
 import json
 import logging
 import time
+import uuid
+from collections import deque
 from typing import Any
 
 from league_cast_assist.telestrator.protocol import (
+    MAX_CHAT_HISTORY,
+    MAX_CHAT_LENGTH,
     MAX_LAYERS,
     MAX_LISTENERS,
+    MAX_PRODUCERS,
     new_layer,
+    normalise_chat_target,
+    normalise_chat_text,
     normalise_room,
 )
 
@@ -54,19 +61,31 @@ class TelestratorHub:
         self.layers: dict[str, dict[str, Any]] = {}
         self.casters: dict[str, Any] = {}
         self.instances: dict[str, str] = {}
+        self.producers: dict[str, Any] = {}
+        self.producer_instances: dict[str, str] = {}
         self.listeners: set[Any] = set()
         self.max_layers = max_layers
+        self.max_producers = MAX_PRODUCERS
         self.max_listeners = max_listeners
         self.linger_seconds = linger_seconds
         self.created_at = time.monotonic()
-        # Eviction is keyed on drawing input, not on presence: a cast can sit
-        # between matches for a long time and the room must survive it.
+        # Eviction is keyed on real activity (drawing or messages), not on
+        # presence: a cast can sit between matches for a long time and the room
+        # must survive it.
         self.last_draw = self.created_at
+        # Only room-wide messages are kept: a direct note is delivered live and
+        # deliberately not replayed to whoever joins later.
+        self.messages: deque[dict[str, Any]] = deque(maxlen=MAX_CHAT_HISTORY)
+        self._next_message_id = 1
+        # IDs only need to be unique for this relay process; including a session
+        # prefix means a relay restart cannot collide with messages the UI
+        # already deduplicated from the previous process.
+        self._message_session = uuid.uuid4().hex[:8]
         self._dirty = False
 
     # ── membership ─────────────────────────────────────────────────────────
     def touch(self) -> None:
-        """Record drawing input (the only thing that keeps a room alive)."""
+        """Record real use of the room: a stroke, a join, or a message."""
         self.last_draw = time.monotonic()
 
     @staticmethod
@@ -87,12 +106,34 @@ class TelestratorHub:
     def next_caster_name(self) -> str:
         """First free ``casterN`` -- what a commentator gets when they type no name."""
         index = 1
-        while f"caster{index}" in self.layers or f"caster{index}" in self.casters:
+        while (
+            f"caster{index}" in self.layers
+            or f"caster{index}" in self.casters
+            or f"caster{index}" in self.producers
+        ):
             index += 1
         return f"caster{index}"
 
+    def next_producer_name(self, requested: str = "") -> str:
+        """A producer name that is free, numbering rather than refusing a clash.
+
+        Two people helping produce is normal, and neither should have to restart
+        because they both left the name blank.
+        """
+        base = requested or "producer"
+        if base not in self.casters and base not in self.producers:
+            return base
+
+        index = 2
+        while f"{base}{index}" in self.casters or f"{base}{index}" in self.producers:
+            index += 1
+        return f"{base}{index}"
+
     def can_add_caster(self, name: str) -> bool:
         return name in self.layers or len(self.layers) < self.max_layers
+
+    def can_add_producer(self) -> bool:
+        return len(self.producers) < self.max_producers
 
     def get_layer(self, name: str) -> dict[str, Any]:
         layer = self.layers.get(name)
@@ -103,7 +144,7 @@ class TelestratorHub:
         return layer
 
     def is_empty(self) -> bool:
-        return not self.casters and not self.listeners
+        return not self.casters and not self.producers and not self.listeners
 
     def idle_for(self) -> float:
         return time.monotonic() - self.last_draw
@@ -127,6 +168,25 @@ class TelestratorHub:
 
     def payload(self) -> str:
         return json.dumps(self.snapshot(), separators=(",", ":"))
+
+    def peer_list(self) -> list[dict[str, str]]:
+        """Everyone in the room who can exchange messages, in a stable order."""
+        peers = [{"name": name, "role": "caster"} for name in sorted(self.casters)]
+        peers.extend(
+            {"name": name, "role": "producer"} for name in sorted(self.producers)
+        )
+        return peers
+
+    def presence_payload(self) -> str:
+        return json.dumps(
+            {"type": "presence", "peers": self.peer_list()}, separators=(",", ":")
+        )
+
+    def history_payload(self) -> str:
+        return json.dumps(
+            {"type": "chat_history", "messages": list(self.messages)},
+            separators=(",", ":"),
+        )
 
     def _has_audience(self) -> bool:
         return bool(self.listeners)
@@ -158,6 +218,23 @@ class TelestratorHub:
 
         for socket in dropped:
             self.listeners.discard(socket)
+
+    async def broadcast_presence(self) -> None:
+        """Tell drawing/producing peers who else is in the room.
+
+        Viewers are skipped: they are OBS pages, not people, and their only job
+        is to render the drawing.
+        """
+        sockets = [*self.casters.values(), *self.producers.values()]
+        if not sockets:
+            return
+
+        message = self.presence_payload()
+        for socket in sockets:
+            try:
+                await socket.send_str(message)
+            except Exception:  # noqa: BLE001 - a dead peer cleans up on its own
+                LOGGER.debug("room %s: could not deliver presence", self.code, exc_info=True)
 
     # ── mutations ──────────────────────────────────────────────────────────
     async def clear_layer(self, name: str) -> None:
@@ -221,6 +298,65 @@ class TelestratorHub:
         await self.broadcast()
         return None
 
+    async def handle_chat(
+        self, data: dict[str, Any], sender: str, role: str, socket: Any
+    ) -> str | None:
+        """Deliver one room message, returning an error only to the sender.
+
+        A room-wide message is appended to the short replay history so a caster
+        who reconnects still sees the last few calls. A direct message is
+        deliberately not retained: it goes to the named peer and back to the
+        sender, and nowhere else.
+        """
+        if role not in ("caster", "control"):
+            return "this connection cannot send messages"
+
+        text = normalise_chat_text(data.get("text"))
+        if text is None:
+            return f"message must be 1-{MAX_CHAT_LENGTH} visible characters"
+
+        target = normalise_chat_target(data.get("to"))
+        if target is None:
+            return "that recipient name is not valid"
+
+        message = {
+            "type": "chat",
+            "id": f"{self._message_session}-{self._next_message_id}",
+            "sender": sender,
+            "role": "caster" if sender in self.casters else "producer",
+            "text": text,
+            "to": target,
+            "at": time.time(),
+        }
+        self._next_message_id += 1
+
+        if target:
+            recipients = []
+            for candidate in (self.casters.get(target), self.producers.get(target)):
+                if candidate is not None:
+                    recipients.append(candidate)
+            if not recipients:
+                return f"{target} is not in the room"
+            recipients.append(socket)
+        else:
+            recipients = [*self.casters.values(), *self.producers.values()]
+            self.messages.append(message)
+
+        self.touch()
+        payload = json.dumps(message, separators=(",", ":"))
+        delivered: set[int] = set()
+        for recipient in recipients:
+            if id(recipient) in delivered:
+                continue
+            delivered.add(id(recipient))
+            try:
+                await recipient.send_str(payload)
+            except Exception:  # noqa: BLE001 - a dead peer must not break the room
+                LOGGER.debug(
+                    "room %s: could not deliver message to %s", self.code, target or "room"
+                )
+        return None
+
     # ── lifecycle ──────────────────────────────────────────────────────────
     def name_taken_by_other(self, name: str, instance: str) -> bool:
         """True when that name is live under a different client instance.
@@ -232,6 +368,12 @@ class TelestratorHub:
         if name not in self.casters:
             return False
         return self.instances.get(name, "") != instance
+
+    def producer_name_taken_by_other(self, name: str, instance: str) -> bool:
+        """Whether a producer name is already held by a different connection."""
+        if name not in self.producers:
+            return False
+        return self.producer_instances.get(name, "") != instance
 
     def attach_caster(self, name: str, socket: Any, instance: str = "") -> None:
         """Register (or take over) a commentator slot."""
@@ -255,6 +397,22 @@ class TelestratorHub:
         layer = self.layers.get(name)
         if layer is not None:
             layer["expires_at"] = time.monotonic() + self.linger_seconds
+        self.touch()
+        return True
+
+    def attach_producer(self, name: str, socket: Any, instance: str = "") -> None:
+        """Register a producer/control connection for chat and control commands."""
+        self.producers[name] = socket
+        self.producer_instances[name] = instance
+        self.touch()
+
+    def detach_producer(self, name: str, socket: Any) -> bool:
+        """Remove a producer only if this is still the owning socket."""
+        if self.producers.get(name) is not socket:
+            return False
+
+        self.producers.pop(name, None)
+        self.producer_instances.pop(name, None)
         self.touch()
         return True
 
@@ -284,6 +442,7 @@ class TelestratorHub:
         return {
             "room": self.code,
             "casters": sorted(self.casters),
+            "producers": sorted(self.producers),
             "layers": len(self.layers),
             "listeners": len(self.listeners),
         }

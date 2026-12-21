@@ -215,3 +215,29 @@ If a user ever reports the "Could not create temporary directory!" dialog, the d
 * A folder-based update path (Option C) stays available if self-updating ever needs to work without
   extraction, but it is not worth the complexity today.
 
+## 9. Update — 2026-12-20: executable trust changes the recommendation
+
+The earlier "no product change" conclusion addressed *startup reliability*, not
+*malware false positives*. A later Defender review found that the sibling
+PyInstaller app was being quarantined under `Trojan:Win32/Bearfoos.A!ml`, while
+its `updater.exe` was separately flagged as
+`Behavior:Win32/DefenseEvasion.A!ml` during an in-place update. That updater
+also uses PowerShell; the log names the process, not the exact triggering
+action. LeagueCastAssist has the same unsigned-onefile plus extracted
+self-replacing-updater shape (without the PowerShell step), so "it has always
+worked" is not a sufficient control.
+
+The release direction now is:
+
+1. Authenticode-sign both `updater.exe` and `LeagueCastAssist.exe`; do not
+   publish unsigned releases.
+2. Remove the process-hiding flags and keep version metadata current (already
+   implemented).
+3. Plan a move away from extracting and executing a bundled updater. A signed
+   installer with an onedir app is the preferred end state; a separately
+   distributed signed updater is the intermediate option.
+4. Gate releases on signature verification and submit each signed build to
+   Microsoft for false-positive review when necessary.
+
+The full policy and evidence are in
+[`docs/windows-release-trust.md`](../windows-release-trust.md).

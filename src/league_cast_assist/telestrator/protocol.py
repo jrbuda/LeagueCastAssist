@@ -34,9 +34,17 @@ MAX_COORDINATE = 10_000
 MAX_CANVAS = 8192
 MAX_MESSAGE_BYTES = 2 * 1024 * 1024
 
+# Room chat is deliberately small: a line a producer can read at a glance while
+# watching the game, not a Discord replacement. The relay keeps only the last
+# few room-wide messages for somebody who joins late.
+MAX_CHAT_LENGTH = 500
+MAX_CHAT_HISTORY = 50
+
 # How many commentator layers and passive viewers a single room will hold.
 MAX_LAYERS = 16
 MAX_LISTENERS = 64
+# A cast usually has one producer and maybe a co-producer; a handful is plenty.
+MAX_PRODUCERS = 8
 # One relay hosts many rooms; these bound what an anonymous public host can
 # cost us. An idle room is evicted rather than accumulating forever.
 MAX_ROOMS = 64
@@ -132,6 +140,41 @@ def normalise_room(raw: Any) -> str | None:
 
 def valid_password(value: Any) -> bool:
     return isinstance(value, str) and len(value) <= MAX_PASSWORD_LENGTH
+
+
+def normalise_chat_text(value: Any) -> str | None:
+    """Clean a message for display, or ``None`` when it is not a usable line.
+
+    Line breaks are kept (a producer may send a two-line call), but other
+    control characters are stripped: they would break a Qt label or a browser
+    text node without ever being visible. The relay never interprets the text,
+    so there is no markup or command language to escape.
+    """
+    if not isinstance(value, str):
+        return None
+
+    cleaned = value.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = "".join(
+        character
+        for character in cleaned
+        if character == "\n" or (character.isprintable() and character != "\x7f")
+    ).strip()
+
+    if not 1 <= len(cleaned) <= MAX_CHAT_LENGTH:
+        return None
+    return cleaned
+
+
+def normalise_chat_target(value: Any) -> str | None:
+    """Return ``""`` for the whole room, a valid peer name, or ``None``."""
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    if not name:
+        return ""
+    return name if valid_name(name) else None
 
 
 def parse_state(data: dict[str, Any]) -> dict[str, Any] | None:

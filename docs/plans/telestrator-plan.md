@@ -19,6 +19,7 @@
 | Pages | `telestrator/pages/{overlay,control}.html` | done — prefix-agnostic, room-aware |
 | App tab | `ui/telestrator_page.py` | done — code, relay mode, links, per-layer controls |
 | Drawing overlay | `ui/telestrator_overlay.py` | done — PySide6 port of the Tk overlay |
+| Room messaging | `ui/comms.py` + hub/client/protocol | done — corner popup, detached window, panel; see `docs/plans/room-comms-plan.md` |
 | Hosted relay | `lca-telestrator.service` + Apache `/telestrator` | live |
 | Tests | `tests/test_telestrator*.py` | 31 tests |
 

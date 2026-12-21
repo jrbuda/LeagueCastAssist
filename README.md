@@ -161,11 +161,16 @@ Try, in order:
 2. Point the temp variables at a writable folder for one launch:
    `set TMP=%LOCALAPPDATA%\LcaTemp && set TEMP=%LOCALAPPDATA%\LcaTemp && LeagueCastAssist.exe`
 3. Add the app folder (or `LeagueCastAssist.exe`) to your antivirus exclusions, and clear stale
-   `%TEMP%\_MEI*` folders left behind by killed runs.
+   `%TEMP%\_MEI*` folders left behind by killed runs. Only do this after verifying the file's
+   SHA-256 against the release sidecar; never disable real-time protection. If Defender flags a
+   verified release, report it to Microsoft as a false positive instead.
 
 ## Updates and Releases
 
 Packaged Windows builds check GitHub Releases for newer versions at startup. Users can also run `File > Check for Updates`. The updater compares the local `league_cast_assist.__version__` value against the latest GitHub release tag, downloads the release exe asset, verifies the SHA-256 checksum when GitHub or the release asset provides one, and swaps the exe after the app exits.
+
+Windows release signing requirements, status, and the false-positive response procedure are
+documented in [Windows release trust](docs/windows-release-trust.md).
 
 Release process:
 

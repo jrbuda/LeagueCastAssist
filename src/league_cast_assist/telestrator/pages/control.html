@@ -48,6 +48,47 @@
     .connected { color: #65d38d; }
     .disconnected { color: #e6a45e; }
     .empty { color: #8a93a3; font-size: 14px; }
+
+    .messages {
+        background: #141821;
+        border: 1px solid #2c3443;
+        border-radius: 8px;
+        height: 260px;
+        overflow-y: auto;
+        padding: 10px;
+        margin-bottom: 10px;
+    }
+
+    .message {
+        background: #1c222d;
+        border: 1px solid #283040;
+        border-radius: 7px;
+        padding: 8px 10px;
+        margin-bottom: 8px;
+    }
+
+    .message.own { background: #1b2a3d; border-color: #2d4460; }
+    .meta { font-size: 11px; color: #8a93a3; margin-bottom: 3px; }
+    .sender { font-weight: 700; }
+    .target { color: #f2d27a; }
+    .text { white-space: pre-wrap; }
+    .composer { display: flex; gap: 8px; margin-bottom: 8px; }
+    .composer input {
+        flex: 1;
+        padding: 9px 10px;
+        background: #1c222d;
+        color: #eeeeee;
+        border: 1px solid #394252;
+        border-radius: 5px;
+    }
+    .composer select {
+        padding: 8px;
+        background: #1c222d;
+        color: #eeeeee;
+        border: 1px solid #394252;
+        border-radius: 5px;
+        max-width: 180px;
+    }
 </style>
 </head>
 
@@ -66,15 +107,35 @@
 <h2>Commentators</h2>
 <div id="casters"><div class="empty">Nobody is drawing yet.</div></div>
 
+<h2>Room messages</h2>
+<p class="details">
+    A private note to the room or to one person. It never reaches the OBS
+    overlay: only the app, the control page, and commentators' own screens.
+</p>
+<div id="messages" class="messages">
+    <div class="empty" id="messagesEmpty">No messages yet.</div>
+</div>
+<div class="composer">
+    <select id="recipient"><option value="">Everyone</option></select>
+    <input id="messageInput" maxlength="500" placeholder="Message the room…  (Enter sends)">
+    <button onclick="sendMessage()">Send</button>
+</div>
+
 <script>
 const room = new URLSearchParams(location.search).get("room") || "";
 const password = new URLSearchParams(location.search).get("password") || "";
 const base = location.pathname.replace(/\/[^/]*$/, "");
 const statusElement = document.getElementById("status");
 const castersElement = document.getElementById("casters");
+const messagesElement = document.getElementById("messages");
+const recipientElement = document.getElementById("recipient");
+const messageInput = document.getElementById("messageInput");
 
 let socket = null;
 let layers = {};
+let peers = [];
+let myName = "";
+const messageIds = new Set();
 
 function connect() {
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
@@ -94,6 +155,16 @@ function connect() {
         if (data.type === "snapshot") {
             layers = data.layers;
             render();
+        } else if (data.type === "hello") {
+            myName = data.producer || "";
+            statusElement.textContent = `Connected to server${myName ? ` as ${myName}` : ""}`;
+        } else if (data.type === "presence") {
+            peers = Array.isArray(data.peers) ? data.peers : [];
+            renderRecipients();
+        } else if (data.type === "chat_history") {
+            if (Array.isArray(data.messages)) data.messages.forEach(addMessage);
+        } else if (data.type === "chat") {
+            addMessage(data);
         }
     };
 
@@ -114,6 +185,74 @@ function send(action, properties = {}) {
 function clearAll() {
     if (confirm("Clear all commentators' drawings?")) send("clear_all");
 }
+
+function renderRecipients() {
+    const selected = recipientElement.value;
+    recipientElement.replaceChildren(new Option("Everyone", ""));
+    for (const peer of peers) {
+        if (!peer || !peer.name || peer.name === myName) continue;
+        recipientElement.add(new Option(`${peer.name} · ${peer.role}`, peer.name));
+    }
+    recipientElement.value = selected;
+    if (recipientElement.value !== selected) recipientElement.value = "";
+}
+
+function addMessage(message) {
+    if (!message || typeof message.text !== "string") return;
+    if (message.id !== undefined && messageIds.has(message.id)) return;
+    if (message.id !== undefined) messageIds.add(message.id);
+
+    const empty = document.getElementById("messagesEmpty");
+    if (empty) empty.remove();
+
+    const block = document.createElement("div");
+    block.className = message.sender === myName ? "message own" : "message";
+
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const sender = document.createElement("span");
+    sender.className = "sender";
+    sender.textContent = message.sender || "room";
+    meta.append(sender);
+    if (message.to) {
+        const target = document.createElement("span");
+        target.className = "target";
+        target.textContent = ` → ${message.to}`;
+        meta.append(target);
+    }
+    if (message.at) {
+        const time = new Date(message.at * 1000);
+        meta.append(` · ${time.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}`);
+    }
+
+    const text = document.createElement("div");
+    text.className = "text";
+    text.textContent = message.text;
+
+    block.append(meta, text);
+    messagesElement.append(block);
+    messagesElement.scrollTop = messagesElement.scrollHeight;
+}
+
+function sendMessage() {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    const text = messageInput.value.trim();
+    if (!text) return;
+    socket.send(JSON.stringify({
+        type: "chat",
+        text,
+        to: recipientElement.value || "",
+    }));
+    messageInput.value = "";
+    messageInput.focus();
+}
+
+messageInput.addEventListener("keydown", event => {
+    if (event.key === "Enter") {
+        event.preventDefault();
+        sendMessage();
+    }
+});
 
 function makeButton(label, callback, danger = false) {
     const button = document.createElement("button");

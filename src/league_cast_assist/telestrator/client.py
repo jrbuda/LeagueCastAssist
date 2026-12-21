@@ -24,6 +24,7 @@ import queue
 import random
 import threading
 import uuid
+from collections import deque
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode
@@ -56,6 +57,8 @@ class StrokePublisher:
     ) -> None:
         self.caster_id = caster_id
         self.room = normalise_room(room) or room
+        self._server_url = server_url
+        self._password = password
         # Stable for this overlay process: a reconnect reclaims the same slot,
         # whereas a second person with the same name gets a conflict instead of
         # silently kicking them off air.
@@ -74,6 +77,11 @@ class StrokePublisher:
 
         self._lock = threading.Lock()
         self._clear_requests: queue.Queue[int] = queue.Queue()
+        self._chat_out: queue.Queue[str] = queue.Queue()
+        # Worker-thread events for the Qt thread: chat, history and presence.
+        # A short deque keeps a quiet overlay from growing without bound.
+        self._events: deque[dict[str, Any]] = deque(maxlen=300)
+        self._events_lock = threading.Lock()
 
         self._generation = 0
         self._waiting_for_clear = False
@@ -153,6 +161,26 @@ class StrokePublisher:
             self._latest = None
             self._version += 1
 
+    def drain_events(self) -> list[dict[str, Any]]:
+        """Return chat/presence events received since the last call."""
+        with self._events_lock:
+            events = list(self._events)
+            self._events.clear()
+        return events
+
+    def send_chat(self, text: str, to: str = "") -> bool:
+        """Queue a room message; ``False`` means the relay is not connected."""
+        if not self.connected:
+            return False
+        self._chat_out.put(
+            json.dumps({"type": "chat", "text": text, "to": to}, separators=(",", ":"))
+        )
+        return True
+
+    def _push_event(self, event: dict[str, Any]) -> None:
+        with self._events_lock:
+            self._events.append(event)
+
     # ── networking ─────────────────────────────────────────────────────────
     def _adopt_generation(self, generation: int) -> None:
         with self._lock:
@@ -170,6 +198,13 @@ class StrokePublisher:
         last_version = -1
 
         while not self._stop.is_set():
+            while True:
+                try:
+                    chatter = self._chat_out.get_nowait()
+                except queue.Empty:
+                    break
+                await socket.send_str(chatter)
+
             with self._lock:
                 version = self._version
                 payload = None if self._waiting_for_clear else self._latest
@@ -202,6 +237,10 @@ class StrokePublisher:
                 generation = data.get("generation")
                 if isinstance(generation, int):
                     self._adopt_generation(generation)
+                continue
+
+            if data.get("type") in {"chat", "chat_history", "presence"}:
+                self._push_event(data)
 
     async def _run(self) -> None:
         while not self._stop.is_set():
@@ -225,6 +264,18 @@ class StrokePublisher:
                             )
 
                         self.assigned_name = str(hello.get("caster") or self.caster_id)
+                        if self.assigned_name and not self.caster_id:
+                            # The relay named us caster1/caster2. Keep that name
+                            # on every reconnect instead of asking to be
+                            # renumbered (which could shift after a blip).
+                            self.url = build_url(
+                                self._server_url,
+                                role="caster",
+                                id=self.assigned_name,
+                                room=self.room,
+                                password=self._password,
+                                instance=self.instance,
+                            )
                         self._adopt_generation(int(hello.get("generation", 0)))
                         self.connected = True
                         self.last_error = ""
@@ -279,24 +330,43 @@ class StrokePublisher:
 
 
 class ControlLink:
-    """Producer-side control channel for one room (thread + asyncio loop)."""
+    """Producer/caster room channel: control commands plus room messages.
+
+    The desktop app keeps this connection open after joining a room, so a
+    producer or commentator can exchange messages even while they are not
+    drawing. The drawing publisher has its own socket for strokes; both are
+    peers of the same room.
+    """
 
     def __init__(
         self,
         server_url: str,
         room: str = "",
         password: str = "",
+        display_name: str = "",
         on_snapshot: Callable[[dict[str, Any]], None] | None = None,
         on_status: Callable[[bool], None] | None = None,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.room = normalise_room(room) or room
+        self._server_url = server_url
+        self._password = password
+        self._requested_name = display_name.strip()
+        self.instance = uuid.uuid4().hex
         self.url = build_url(
-            server_url, role="control", room=self.room, password=password
+            server_url,
+            role="control",
+            room=self.room,
+            password=password,
+            id=display_name.strip(),
+            instance=self.instance,
         )
         self.connected = False
         self.last_error = ""
+        self.assigned_name = display_name.strip()
         self._on_snapshot = on_snapshot
         self._on_status = on_status
+        self._on_event = on_event
 
         self._stop = threading.Event()
         self._stop_async: asyncio.Event | None = None
@@ -339,6 +409,21 @@ class ControlLink:
         message = json.dumps({"type": "control", "action": action, **properties})
         asyncio.run_coroutine_threadsafe(self._socket.send_str(message), loop)
 
+    def send_chat(self, text: str, to: str = "") -> bool:
+        """Send a room message from the Qt thread; ``False`` when not connected."""
+        loop = self._loop
+        socket = self._socket
+        if loop is None or socket is None or not self.connected:
+            return False
+
+        message = json.dumps({"type": "chat", "text": text, "to": to})
+        asyncio.run_coroutine_threadsafe(socket.send_str(message), loop)
+        return True
+
+    def _event(self, data: dict[str, Any]) -> None:
+        if self._on_event is not None:
+            self._on_event(data)
+
     def _status(self, connected: bool) -> None:
         if self._on_status is not None:
             self._on_status(connected)
@@ -365,8 +450,40 @@ class ControlLink:
                             if isinstance(data, dict) and data.get("type") == "error":
                                 self.last_error = str(data.get("detail") or "command failed")
                                 LOGGER.warning("telestrator relay: %s", self.last_error)
+                                self._event(
+                                    {"type": "error", "detail": self.last_error}
+                                )
+                                continue
 
-                            if self._on_snapshot is not None and isinstance(data, dict):
+                            if not isinstance(data, dict):
+                                continue
+
+                            kind = data.get("type")
+                            if kind == "hello":
+                                self.assigned_name = str(
+                                    data.get("producer") or self.assigned_name
+                                )
+                                if (
+                                    self.assigned_name
+                                    and self.assigned_name != self._requested_name
+                                ):
+                                    # Preserve the relay-assigned name across
+                                    # reconnects; otherwise a blank-name producer
+                                    # would climb producer1 -> producer2 -> ...
+                                    self._requested_name = self.assigned_name
+                                    self.url = build_url(
+                                        self._server_url,
+                                        role="control",
+                                        room=self.room,
+                                        password=self._password,
+                                        id=self._requested_name,
+                                        instance=self.instance,
+                                    )
+                                continue
+                            if kind in {"chat", "chat_history", "presence"}:
+                                self._event(data)
+                                continue
+                            if kind == "snapshot" and self._on_snapshot is not None:
                                 self._on_snapshot(data)
 
             except aiohttp.WSServerHandshakeError as error:

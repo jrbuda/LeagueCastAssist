@@ -171,6 +171,7 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
         if len(instance) > 64:
             raise web.HTTPBadRequest(text="Invalid instance id")
 
+        name = ""
         if role == "caster":
             # An empty display name is normal: the relay hands out caster1,
             # caster2, ... so nobody has to pick one before drawing.
@@ -185,6 +186,24 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
                 raise web.HTTPConflict(text="That display name is already in this room")
             if not room.can_add_caster(name):
                 raise web.HTTPForbidden(text="Room is full")
+        elif role == "control":
+            requested = request.query.get("id", "").strip()
+            if requested and not valid_name(requested):
+                raise web.HTTPBadRequest(
+                    text="Display name must be 1-32 characters: letters, digits, - or _"
+                )
+            if not room.can_add_producer() and requested not in room.producers:
+                raise web.HTTPForbidden(text="Too many producers in this room")
+            if requested:
+                # A second producer with the same name is numbered rather than
+                # refused: two people helping produce is the normal case.
+                name = (
+                    room.next_producer_name(requested)
+                    if room.producer_name_taken_by_other(requested, instance)
+                    else requested
+                )
+            else:
+                name = room.next_producer_name()
         elif len(room.listeners) >= room.max_listeners:
             raise web.HTTPForbidden(text="Too many viewers")
 
@@ -211,8 +230,33 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
                         "generation": layer["generation"],
                     }
                 )
+                await socket.send_str(room.history_payload())
                 LOGGER.info("room %s: commentator connected: %s", room.code, name)
+                await room.broadcast_presence()
                 await room.broadcast()
+
+            elif role == "control":
+                previous = room.producers.get(name)
+                if previous is not None and not previous.closed:
+                    await previous.close(
+                        code=4001, message=b"Replaced by a newer connection"
+                    )
+
+                room.attach_producer(name, socket, instance)
+                await socket.send_json(
+                    {
+                        "type": "hello",
+                        "api": API_VERSION,
+                        "room": room.code,
+                        "producer": name,
+                    }
+                )
+                # The producer page still needs the initial drawing snapshot;
+                # history and presence follow so the message panel starts warm.
+                await socket.send_str(room.payload())
+                await socket.send_str(room.history_payload())
+                LOGGER.info("room %s: producer connected: %s", room.code, name)
+                await room.broadcast_presence()
 
             else:
                 room.listeners.add(socket)
@@ -238,13 +282,22 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
                     continue
 
                 if role == "control":
-                    if data.get("type") != "control":
+                    if data.get("type") == "chat":
+                        error = await room.handle_chat(data, name, "control", socket)
+                    elif data.get("type") != "control":
                         continue
-                    error = await room.handle_control(data)
+                    else:
+                        error = await room.handle_control(data)
                     if error is not None:
                         await socket.send_json({"type": "error", "detail": error})
 
                 elif role == "caster":
+                    if data.get("type") == "chat":
+                        error = await room.handle_chat(data, name, "caster", socket)
+                        if error is not None:
+                            await socket.send_json({"type": "error", "detail": error})
+                        continue
+
                     if data.get("type") != "state":
                         continue
 
@@ -273,7 +326,12 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
             if role == "caster":
                 if room.detach_caster(name, socket):
                     LOGGER.info("room %s: commentator offline: %s", room.code, name)
+                    await room.broadcast_presence()
                     await room.broadcast()
+            elif role == "control":
+                if room.detach_producer(name, socket):
+                    LOGGER.info("room %s: producer offline: %s", room.code, name)
+                    await room.broadcast_presence()
             else:
                 room.listeners.discard(socket)
                 room.touch()

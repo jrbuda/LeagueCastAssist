@@ -84,5 +84,6 @@ class RoomRegistry:
             "rooms": len(self.rooms),
             "max_rooms": self.max_rooms,
             "casters": sum(len(room.casters) for room in self.rooms.values()),
+            "producers": sum(len(room.producers) for room in self.rooms.values()),
             "listeners": sum(len(room.listeners) for room in self.rooms.values()),
         }

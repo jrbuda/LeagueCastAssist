@@ -3,6 +3,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+Set-Location -LiteralPath $PSScriptRoot
 
 # Prefer the repo virtualenv (what the docs instruct) and fall back to a
 # python on PATH for machines that use a global interpreter.
@@ -13,13 +14,24 @@ if (Test-Path -LiteralPath ".venv\Scripts\python.exe") {
 
 & $Python -m pip install -e ".[packaging]"
 
+# ── Step 0: Windows version resources ────────────────────────────────────────
+Write-Host "Writing Windows version resources..."
+& $Python "scripts/write_version_info.py"
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Version resource generation failed; aborting."
+    exit 1
+}
+
 # ── Step 1: Build updater.exe ────────────────────────────────────────────────
 Write-Host "Building updater.exe..."
 $updaterArgs = @(
     "--name", "updater",
     "--onefile",
     "--clean",
+    "--noconfirm",
     "--windowed",
+    "--noupx",
+    "--version-file", "build/version_info_updater.txt",
     "--distpath", "dist",
     "src/leaguecastassist_updater/updater.py"
 )
@@ -36,6 +48,9 @@ $mainArgs = @(
     "--name", "LeagueCastAssist",
     "--onefile",
     "--clean",
+    "--noconfirm",
+    "--noupx",
+    "--version-file", "build/version_info_main.txt",
     "--icon", "megaphone-icon.ico",
     "--add-data", "megaphone-icon.png;.",
     "--add-data", "dist/updater.exe;.",

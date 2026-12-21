@@ -85,6 +85,8 @@ ruff check .                                  # lint (line-length 100, E/F/I/UP/
 python -m pytest                              # test suite (tests/)
 .\build.ps1                                   # QA build: dist/updater.exe + dist/LeagueCastAssist.exe
 .\build.ps1 -DebugBuild                       # build with console window for troubleshooting
+python scripts/write_version_info.py          # regenerate build/version_info_*.txt (build.ps1 does this)
+.\scripts\verify_windows_release.ps1          # release gate: metadata + valid timestamped signatures
 python -m league_cast_assist.tools.validate_static_data   # release-blocking static data checks
 ```
 
@@ -102,8 +104,8 @@ extraction fail when the exe is started from `E:\code_stuff\…`. The result is 
 
 - Copy `dist\LeagueCastAssist.exe` to a folder outside the workspace (e.g. `E:\LeagueCastAssist-personal`
   or `%USERPROFILE%\Downloads`) before launching it.
-- Do **not** "fix" this by adding a portable/onedir build or by changing `--runtime-tmpdir`: the release
-  shape is intentionally identical to 0.5.x because auto-update replaces a single exe.
+- Do **not** treat this ACL issue as a packaging defect. The onefile shape is intentional until the
+  signed-installer migration described in `docs/windows-release-trust.md`.
 - Background: `docs/plans/packaging-updater-plan.md` §1.1.
 
 ---
@@ -157,4 +159,5 @@ Two workflows fire on every `v*.*.*` tag push: `ci.yml` (lint + tests) and `rele
 - **Exact gold unavailable** — spectator APIs do not expose player gold. Everything gold-related is labeled `Item Value` (from visible inventory). Never introduce a "gold" label.
 - **Hard-coded update URLs** — `update.py` / `updater.py` point at the `jrbuda/LeagueCastAssist` GitHub Releases API; not configurable without code changes.
 - **Updater assumes exe layout** — `updater.exe` must be bundled into the main exe via `build.ps1 --add-data dist/updater.exe;.`. If a stale `updater.spec` or manual PyInstaller run omits this, updates fail with "Updater executable not found".
+- **Unsigned, self-replacing update path** — releases are not Authenticode-signed yet, and `updater.exe` is extracted from the main onefile bundle at update time. This is a known Defender false-positive risk; see `docs/windows-release-trust.md` for the signing and packaging plan.
 - **LCU credentials** — the League Client lockfile contains a local Riot API password. Never log lockfile contents, the password, or full lockfile paths (see SECURITY.md).

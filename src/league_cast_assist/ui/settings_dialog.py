@@ -28,7 +28,13 @@ from PySide6.QtWidgets import (
 from league_cast_assist.config import AppSettings, music_db_path
 from league_cast_assist.models import MatchState
 from league_cast_assist.music.paths import media_root
+from league_cast_assist.ui.comms import (
+    DISPLAY_MODE_HELP,
+    DISPLAY_MODES,
+    POPUP_CORNERS,
+)
 from league_cast_assist.ui.media_download_dialog import MediaDownloadDialog
+from league_cast_assist.ui.roles import RoleButtons
 from league_cast_assist.ui.workers import (
     StaticDataDownloadWorker,
     start_static_data_download_worker,
@@ -53,6 +59,7 @@ class SettingsDialog(QDialog):
         self._tabs.addTab(self._build_interface_tab(state), "Interface")
         self._tabs.addTab(self._build_music_tab(), "Music")
         self._tabs.addTab(self._build_focus_tab(), "Focus")
+        self._tabs.addTab(self._build_telestrator_tab(), "Telestrator")
         self._tabs.addTab(self._build_catalog_tab(), "Media Server")
         layout.addWidget(self._tabs, 1)
 
@@ -103,6 +110,12 @@ class SettingsDialog(QDialog):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setSpacing(8)
+
+        role_box = QGroupBox("I am a…")
+        role_layout = QVBoxLayout(role_box)
+        self._role_buttons = RoleButtons(self.settings.ui.role, role_box)
+        role_layout.addWidget(self._role_buttons)
+        layout.addWidget(role_box)
 
         self._hover_to_describe = QCheckBox("Show ability/item details on hover")
         self._hover_to_describe.setChecked(self.settings.ui.hover_to_describe)
@@ -323,6 +336,105 @@ class SettingsDialog(QDialog):
         layout.addStretch(1)
         return page
 
+    # ── Telestrator messages ───────────────────────────────────────────────
+    def _build_telestrator_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setSpacing(8)
+
+        identity = QGroupBox("Room identity")
+        identity_form = QFormLayout(identity)
+        self._producer_name = QLineEdit(self.settings.telestrator.producer_name)
+        self._producer_name.setPlaceholderText("blank → producer1, producer2, …")
+        self._producer_name.setToolTip(
+            "Shown beside your messages. A caster's drawing name is used first "
+            "when that is set."
+        )
+        identity_form.addRow("Producer name", self._producer_name)
+        identity_note = QLabel(
+            "Both producers and commentators can message the room. The relay "
+            "numbers duplicate names instead of refusing the second person."
+        )
+        identity_note.setObjectName("Muted")
+        identity_note.setWordWrap(True)
+        identity_form.addRow("", identity_note)
+        layout.addWidget(identity)
+
+        notice = QGroupBox("Incoming messages")
+        notice_layout = QVBoxLayout(notice)
+        form = QFormLayout()
+        self._message_display = QComboBox()
+        for value, label in DISPLAY_MODES:
+            self._message_display.addItem(label, value)
+        index = self._message_display.findData(
+            self.settings.telestrator.message_display
+        )
+        self._message_display.setCurrentIndex(index if index >= 0 else 0)
+        self._message_display.currentIndexChanged.connect(
+            self._refresh_message_controls
+        )
+        form.addRow("Show them as", self._message_display)
+
+        self._message_corner = QComboBox()
+        for value, label in POPUP_CORNERS:
+            self._message_corner.addItem(label, value)
+        corner_index = self._message_corner.findData(
+            self.settings.telestrator.message_popup_corner
+        )
+        self._message_corner.setCurrentIndex(corner_index if corner_index >= 0 else 0)
+        form.addRow("Corner card position", self._message_corner)
+
+        self._message_seconds = QSpinBox()
+        self._message_seconds.setRange(3, 30)
+        self._message_seconds.setValue(
+            int(self.settings.telestrator.message_popup_seconds)
+        )
+        self._message_seconds.setSuffix(" s")
+        self._message_seconds.setToolTip(
+            "The card stays a little longer while the pointer is over it."
+        )
+        form.addRow("Hide the card after", self._message_seconds)
+        notice_layout.addLayout(form)
+
+        self._message_help = QLabel()
+        self._message_help.setObjectName("Muted")
+        self._message_help.setWordWrap(True)
+        notice_layout.addWidget(self._message_help)
+
+        self._message_capture = QCheckBox("Keep message popups out of OBS / screen capture")
+        self._message_capture.setChecked(
+            self.settings.telestrator.message_hide_from_capture
+        )
+        self._message_capture.setToolTip(
+            "Uses the Windows capture-exclusion flag. The card is visible on the "
+            "monitor but should not appear in OBS, Game Capture or a display "
+            "capture. Turn it off if you deliberately want messages on stream."
+        )
+        notice_layout.addWidget(self._message_capture)
+        layout.addWidget(notice)
+
+        note = QLabel(
+            "This choice is local to each PC: a producer can use the detached "
+            "window while a commentator in-game uses the corner card. The "
+            "Messages tab in the Telestrator page has a live switch and a Preview "
+            "button for comparing the styles."
+        )
+        note.setObjectName("Muted")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch(1)
+
+        self._refresh_message_controls()
+        return page
+
+    def _refresh_message_controls(self) -> None:
+        mode = str(self._message_display.currentData() or "corner")
+        self._message_help.setText(DISPLAY_MODE_HELP.get(mode, ""))
+        corner_visible = mode in ("corner", "both")
+        self._message_corner.setEnabled(corner_visible)
+        self._message_seconds.setEnabled(corner_visible)
+        self._message_capture.setEnabled(corner_visible)
+
     # ── Media server ───────────────────────────────────────────────────────
     def _build_catalog_tab(self) -> QWidget:
         page = QWidget()
@@ -511,6 +623,7 @@ class SettingsDialog(QDialog):
     def _accept_settings_without_closing(self) -> None:
         self.settings.assets.mode = "local" if self._local_assets.isChecked() else "remote"
         self.settings.ui.hover_to_describe = self._hover_to_describe.isChecked()
+        self.settings.ui.role = self._role_buttons.role()
 
         self.settings.team_name_overrides = {}
         if self._blue_team.text().strip():
@@ -555,6 +668,13 @@ class SettingsDialog(QDialog):
         )
         self.settings.catalog.token = self._catalog_token.text().strip()
         self.settings.catalog.sync_on_launch = self._sync_on_launch.isChecked()
+
+        telestrator = self.settings.telestrator
+        telestrator.producer_name = self._producer_name.text().strip()
+        telestrator.message_display = str(self._message_display.currentData())
+        telestrator.message_popup_corner = str(self._message_corner.currentData())
+        telestrator.message_popup_seconds = int(self._message_seconds.value())
+        telestrator.message_hide_from_capture = self._message_capture.isChecked()
         self.settings.first_launch_complete = True
 
     @property
