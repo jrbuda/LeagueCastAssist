@@ -1,0 +1,336 @@
+"""The Control tab: claim a channel and its resources (contract §6), for producers."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Any
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QStackedWidget,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from league_cast_assist.hub.claims import ENDED, RENEW_FAILING, ClaimSession
+from league_cast_assist.hub.errors import HubError
+from league_cast_assist.hub.resources import ResourceWatcher
+from league_cast_assist.ui.hub_session import HubCall, HubSession
+
+LOGGER = logging.getLogger(__name__)
+
+YELLOW = "background:#5c4b00;color:#fff3c4;padding:6px;border-radius:4px;"
+RED = "background:#5c1a1a;color:#ffd6d6;padding:6px;border-radius:4px;"
+
+
+def resource_label(resource: str) -> str:
+    kind, _, name = resource.partition(":")
+    return {"voicebots": "VoiceBots", "overlay": "Overlay", "autostream": "AutoStream"}.get(
+        kind, name
+    )
+
+
+def conflict_text(error: HubError) -> str:
+    conflicts = error.extra.get("conflicts")
+    if error.code != "claimed_by_other" or not isinstance(conflicts, list):
+        return error.detail
+    return "\n".join(
+        f"{resource_label(str(c.get('resource', '')))} is held by {c.get('name')} "
+        f"on {c.get('channel')}"
+        for c in conflicts
+    )
+
+
+class ControlPage(QWidget):
+    """Sub-tabs added by later pages go into ``tabs``; they use ``claim_session``."""
+
+    _claim_changed = Signal()
+    _doc_arrived = Signal(object)
+
+    def __init__(self, hub: HubSession, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._hub = hub
+        self._active = False
+        self._doc: dict[str, Any] | None = None
+        self._channels: list[str] = []
+        self._ticked: set[str] = set()
+        self._boxes: dict[str, QCheckBox] = {}
+        self._call: HubCall | None = None
+        self._message = ""
+        self._pending_channels: list[str] = []
+
+        self.claim_session = ClaimSession(hub.client, on_change=self._claim_changed.emit)
+        self._watcher = ResourceWatcher(hub.client, on_doc=self._doc_arrived.emit)
+        self._claim_changed.connect(self._on_claim_changed)
+        self._doc_arrived.connect(self._on_doc)
+        hub.before_sign_out = lambda: self.claim_session.release(timeout=3)
+        hub.changed.connect(self._on_hub_changed)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._test_bar = QLabel()
+        self._test_bar.setStyleSheet(YELLOW + "font-weight:bold;")
+        self._test_bar.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self._test_bar)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_claim_tab(), "Claim")
+        layout.addWidget(self.tabs, 1)
+        self._on_hub_changed()
+
+    # ── layout ─────────────────────────────────────────────────────────────
+    def _build_claim_tab(self) -> QWidget:
+        self._stack = QStackedWidget()
+
+        signed_out = QWidget()
+        out_layout = QVBoxLayout(signed_out)
+        out_layout.addStretch(1)
+        self._sign_in = QPushButton("Sign in with Discord")
+        self._sign_in.clicked.connect(self._sign_in_clicked)
+        out_layout.addWidget(self._sign_in, 0, Qt.AlignmentFlag.AlignCenter)
+        out_layout.addStretch(2)
+        self._stack.addWidget(signed_out)
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setSpacing(8)
+        self._banner = QLabel()
+        self._banner.setTextFormat(Qt.TextFormat.PlainText)
+        self._banner.setWordWrap(True)
+        layout.addWidget(self._banner)
+
+        form = QFormLayout()
+        self._channel = QComboBox()
+        self._channel.currentIndexChanged.connect(lambda _i: self._render_resources())
+        form.addRow("Twitch channel", self._channel)
+        layout.addLayout(form)
+
+        box = QGroupBox("Resources")
+        self._box_layout = QVBoxLayout(box)
+        layout.addWidget(box)
+        self._stale = QLabel("Node list may be out of date")
+        self._stale.setObjectName("Muted")
+        layout.addWidget(self._stale)
+
+        buttons = QHBoxLayout()
+        self._claim = QPushButton("CLAIM")
+        self._claim.clicked.connect(self._claim_clicked)
+        self._update = QPushButton("Update")
+        self._update.clicked.connect(self._update_clicked)
+        self._release = QPushButton("RELEASE")
+        self._release.clicked.connect(self._release_clicked)
+        for button in (self._claim, self._update, self._release):
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+
+        self._note = QLabel()
+        self._note.setTextFormat(Qt.TextFormat.PlainText)
+        self._note.setWordWrap(True)
+        layout.addWidget(self._note)
+        layout.addStretch(1)
+        self._stack.addWidget(page)
+        return self._stack
+
+    # ── outside events ─────────────────────────────────────────────────────
+    @property
+    def worker(self) -> HubCall | None:
+        """The claim call in progress, if any; the window waits for it at close."""
+        return self._call
+
+    def set_active(self, active: bool) -> None:
+        """Shown for producers only; nothing runs in the background for anyone else."""
+        self._active = active
+        self._on_hub_changed()
+
+    def shutdown(self) -> None:
+        """App exit: give the claim up, waiting at most 3 s (contract §6.6)."""
+        self._watcher.stop()
+        self.claim_session.release_within(3)
+        self.claim_session.close()
+
+    def _on_hub_changed(self) -> None:
+        client = self._hub.client
+        signed_in = client.signed_in
+        self._stack.setCurrentIndex(1 if signed_in else 0)
+        self._sign_in.setText("Cancel" if self._hub.signing_in else "Sign in with Discord")
+        self._sign_in.setEnabled(self._hub.signing_in or not self._hub.busy)
+
+        user, servers = client.user, client.servers
+        test = user is not None and servers and user.server != servers[0].id
+        if test:
+            name = next((s.name for s in servers if s.id == user.server), user.server)
+            self._test_bar.setText(f"TEST SERVER: {name}")
+        self._test_bar.setVisible(bool(test))
+
+        if self._active and signed_in and client.user is not None:
+            self._watcher.start()
+            if not self._channels:
+                self._run(self._load_channels)
+        elif not signed_in or not self._active:
+            self._watcher.stop()
+        self._render()
+
+    def _on_doc(self, doc: dict[str, Any]) -> None:
+        self._doc = doc
+        if not self._channels and doc.get("channels"):
+            self._set_channels(list(doc["channels"]))
+        self._render()
+
+    def _on_claim_changed(self) -> None:
+        session = self.claim_session
+        if session.live:
+            self._ticked = set(session.resources)
+        if self._hub.claim_held != session.live:
+            self._hub.claim_held = session.live
+            self._hub.changed.emit()  # the Settings server choice follows the claim
+        self._render()
+
+    # ── actions ────────────────────────────────────────────────────────────
+    def _sign_in_clicked(self) -> None:
+        if self._hub.signing_in:
+            self._hub.cancel_sign_in()
+        else:
+            self._hub.sign_in()
+
+    def _load_channels(self) -> None:
+        self._pending_channels = list(self._hub.client.request("GET", "/channels")["channels"])
+
+    def _claim_clicked(self) -> None:
+        channel = self._channel.currentText()
+        wanted = [r for r in self._resource_ids() if r in self._ticked]
+        self._run(lambda: self.claim_session.create(channel, wanted))
+
+    def _update_clicked(self) -> None:
+        held = set(self.claim_session.resources)
+        add = sorted(self._ticked - held)
+        remove = sorted(held - self._ticked)
+        self._run(lambda: self.claim_session.change(add, remove))
+
+    def _release_clicked(self) -> None:
+        self._run(self.claim_session.release)
+
+    def _run(self, call: Callable[[], object]) -> None:
+        if self._call is not None:
+            return
+        self._message = ""
+        self._pending_channels = []
+        holder: dict[str, HubError] = {}
+
+        def guarded() -> None:
+            try:
+                call()
+            except HubError as exc:
+                holder["error"] = exc
+                raise
+
+        self._call = HubCall(guarded)
+        self._call.finished.connect(lambda: self._done(holder))
+        self._call.start()
+        self._render()
+
+    def _done(self, holder: dict[str, HubError]) -> None:
+        call, self._call = self._call, None
+        if call is not None:
+            call.wait()
+            call.deleteLater()
+        error = holder.get("error")
+        if error is not None:
+            self._message = conflict_text(error)
+        elif call is not None and call.error:
+            self._message = call.error
+        if self._pending_channels:
+            self._set_channels(self._pending_channels)
+        self._render()
+
+    def _set_channels(self, channels: list[str]) -> None:
+        self._channels = channels
+        self._channel.blockSignals(True)
+        self._channel.clear()
+        self._channel.addItems(channels)
+        held = self.claim_session.claim
+        if held is not None and held.get("channel") in channels:
+            self._channel.setCurrentText(held["channel"])
+        self._channel.blockSignals(False)
+
+    # ── drawing ────────────────────────────────────────────────────────────
+    def _resource_ids(self) -> list[str]:
+        channel = self._channel.currentText()
+        ids = ["voicebots"]
+        if channel:
+            ids += [f"overlay:{channel}", f"autostream:{channel}"]
+        entries = (self._doc or {}).get("resources", [])
+        ids += [e["id"] for e in entries if str(e.get("id", "")).startswith("pov-node:")]
+        return ids
+
+    def _render(self) -> None:
+        session = self.claim_session
+        live = session.live
+        busy = self._call is not None
+
+        if session.state == RENEW_FAILING:
+            self._banner.setText("Connection to the hub lost, retrying")
+            self._banner.setStyleSheet(YELLOW)
+        elif session.state == ENDED:
+            self._banner.setText(f"Your claim ended: {session.end_reason}")
+            self._banner.setStyleSheet(RED)
+        self._banner.setVisible(session.state in (RENEW_FAILING, ENDED))
+
+        if live and session.claim and self._channel.currentText() != session.claim["channel"]:
+            self._channel.setCurrentText(session.claim["channel"])
+        self._channel.setEnabled(not live and not busy)
+        self._stale.setVisible(bool((self._doc or {}).get("nodes_stale_since")))
+        self._render_resources()
+
+        self._claim.setVisible(not live)
+        self._claim.setEnabled(not busy and bool(self._ticked & set(self._resource_ids())))
+        self._update.setVisible(live)
+        self._update.setEnabled(not busy and self._ticked != set(session.resources))
+        self._release.setVisible(live)
+        self._release.setEnabled(not busy)
+        self._note.setText(self._message)
+        self._note.setVisible(bool(self._message))
+
+    def _render_resources(self) -> None:
+        ids = self._resource_ids()
+        for rid in list(self._boxes):
+            if rid not in ids:
+                self._boxes.pop(rid).deleteLater()
+        entries = {e.get("id"): e for e in (self._doc or {}).get("resources", [])}
+        mine = self.claim_session.claim_id
+        for index, rid in enumerate(ids):
+            box = self._boxes.get(rid)
+            if box is None:
+                box = QCheckBox()
+                box.toggled.connect(lambda on, rid=rid: self._toggled(rid, on))
+                self._boxes[rid] = box
+            self._box_layout.insertWidget(index, box)
+            entry = entries.get(rid, {})
+            holder = entry.get("held_by")
+            label, blocked = resource_label(rid), False
+            if holder and holder.get("claim_id") != mine:
+                label += f" (held by {holder.get('name')} on {holder.get('channel')})"
+                blocked = True
+            elif entry.get("available") is False and rid not in self.claim_session.resources:
+                label += " (offline)"
+                blocked = True
+            box.setText(label)
+            box.setEnabled(not blocked and self._call is None)
+            box.blockSignals(True)
+            box.setChecked(rid in self._ticked and not blocked)
+            box.blockSignals(False)
+
+    def _toggled(self, rid: str, on: bool) -> None:
+        if on:
+            self._ticked.add(rid)
+        else:
+            self._ticked.discard(rid)
+        self._render()

@@ -31,6 +31,7 @@ from league_cast_assist.music.library import MusicLibrary
 from league_cast_assist.music.paths import media_root
 from league_cast_assist.music.playback import PlaybackEngine
 from league_cast_assist.resources import app_icon_path, seed_music_db_path
+from league_cast_assist.ui.control_page import ControlPage
 from league_cast_assist.ui.debug_dialog import DebugSimulationDialog
 from league_cast_assist.ui.detachable_tabs import DetachableTabWidget, clamp_geometry
 from league_cast_assist.ui.hub_session import HubSession
@@ -215,6 +216,8 @@ class MainWindow(QMainWindow):
         self._tabs.addTab(self._music_page, "Music")
         self._telestrator_page = TelestratorPage(self._settings)
         self._tabs.addTab(self._telestrator_page, "Telestrator")
+        self._control_page = ControlPage(self._hub)
+        self._tabs.addTab(self._control_page, "Control")
         self._tabs.setCurrentIndex(0)
         self._tabs.currentChanged.connect(self._on_tab_changed)
         self._tabs.page_detached.connect(self._on_page_detached)
@@ -366,6 +369,7 @@ class MainWindow(QMainWindow):
         wanted = {
             self._match_page: self._match_enabled(),
             self._music_page: self._music_enabled(),
+            self._control_page: shows_hub(self._settings.ui.role),
         }
         for page, visible in wanted.items():
             if not visible and self._tabs.is_detached(page):
@@ -374,6 +378,7 @@ class MainWindow(QMainWindow):
         if not self._tabs.isTabVisible(self._tabs.currentIndex()):
             self._tabs.setCurrentWidget(self._telestrator_page)
         self._telestrator_page.set_role(self._settings.ui.role)
+        self._control_page.set_active(shows_hub(self._settings.ui.role))
         self._refresh_button.setVisible(self._match_enabled())
         self._sync_overlay()
         self._sync_strip()
@@ -1191,6 +1196,7 @@ class MainWindow(QMainWindow):
         self._activity_timer.stop()
         self._tabs.redock_all()
         self._telestrator_page.shutdown()
+        self._control_page.shutdown()
         if self._overlay is not None:
             self._overlay.allow_close()
             self._overlay.close()
@@ -1214,6 +1220,7 @@ class MainWindow(QMainWindow):
                 self._release_notes_thread,
                 # Waited for: a refresh cut short would lose the new refresh token.
                 self._hub.worker,
+                self._control_page.worker,
             )
             if thread is not None and thread.isRunning()
         ]

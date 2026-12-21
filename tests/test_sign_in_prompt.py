@@ -158,7 +158,7 @@ def test_signing_in_at_first_start_is_not_refreshed_again(
     try:
         assert window._hub.client.user_name == "BigBuda"
         assert not window._hub.busy
-        assert hub.paths() == ["/auth/token"]
+        assert hub.paths().count("/auth/token") == 1  # no second refresh at start-up
     finally:
         window.close()
         window.deleteLater()
