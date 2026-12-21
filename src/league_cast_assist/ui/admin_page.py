@@ -123,6 +123,7 @@ class AdminPage(QWidget):
         row = QHBoxLayout()
         self._user_id = QLineEdit()
         self._user_id.setPlaceholderText("Discord id")
+        self._user_id.setMinimumWidth(180)  # a whole id fits
         self._user_tier = self._tier_combo()
         self._add_user = QPushButton("Add user")
         self._add_user.clicked.connect(self._add_user_clicked)
@@ -162,6 +163,7 @@ class AdminPage(QWidget):
         row = QHBoxLayout()
         self._tester_id = QLineEdit()
         self._tester_id.setPlaceholderText("Discord id")
+        self._tester_id.setMinimumWidth(180)  # a whole id fits
         self._add_tester = QPushButton("Add tester")
         self._add_tester.clicked.connect(self._add_tester_clicked)
         self._remove_tester = QPushButton("Remove")
@@ -299,6 +301,7 @@ class AdminPage(QWidget):
                 _cell(f"in {left} s"),
             ]
             for column, item in enumerate(cells):
+                item.setToolTip(item.text())  # long resource lists are cut off
                 self.claims_table.setItem(r, column, item)
 
     def _take_testers(self, doc: dict[str, Any]) -> None:
