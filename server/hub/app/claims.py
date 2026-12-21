@@ -167,7 +167,7 @@ class ClaimStore:
         offered_nodes = self._offered_nodes(conn)
         for resource in resources:
             kind, _, rest = resource.partition(":")
-            if kind not in RESOURCE_SERVICE or (kind == "voicebots") != (rest == ""):
+            if kind not in RESOURCE_SERVICE or (kind == "voicebots") != (resource == "voicebots"):
                 raise HubError(404, "not_found", f"Unknown resource '{resource}'.")
             if kind in CHANNEL_KINDS:
                 if rest not in self.settings.channels:

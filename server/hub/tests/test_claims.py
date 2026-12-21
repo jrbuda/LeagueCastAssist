@@ -146,6 +146,8 @@ def test_unknown_resources_and_channels(hub, alice):
     assert create(hub, alice, "nope", ["voicebots"]).status_code == 404
     assert create(hub, alice, CH1, ["nonsense"]).status_code == 404
     assert create(hub, alice, CH1, ["voicebots:x"]).status_code == 404
+    assert create(hub, alice, CH1, ["voicebots:"]).status_code == 404
+    assert create(hub, alice, CH1, ["overlay:"]).status_code == 404
     assert create(hub, alice, CH1, ["pov-node:node9"]).status_code == 404
     assert create(hub, alice, CH1, []).status_code == 400
 
