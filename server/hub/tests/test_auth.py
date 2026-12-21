@@ -423,6 +423,47 @@ def test_discord_down_on_refresh_is_upstream_failed(hub, discord, real_clock):
     assert resp.json()["error"] == "upstream_failed"
 
 
+def test_refused_refresh_leaves_the_token_usable(hub, discord, real_clock, auth_settings):
+    pair = sign_in(hub, discord, ALICE)
+    real_clock.advance(61)
+    discord.fail = True
+    down = hub.post("/hub/auth/refresh", json={"refresh_token": pair["refresh_token"]})
+    assert down.status_code == 502
+    discord.fail = False
+    discord.members[ALICE] = []
+    gone = hub.post("/hub/auth/refresh", json={"refresh_token": pair["refresh_token"]})
+    assert gone.status_code == 403
+    # The role comes back after the member cache expires: the same token still works.
+    discord.members[ALICE] = [ROLE_PRODUCER]
+    real_clock.advance(61)
+    retry = hub.post("/hub/auth/refresh", json={"refresh_token": pair["refresh_token"]})
+    assert retry.status_code == 200
+    assert not any(a["action"] == "token.reuse_detected" for a in audit_lines(auth_settings))
+
+
+def test_discord_error_value_is_escaped_in_the_log(hub, caplog):
+    caplog.set_level(logging.INFO)
+    resp = hub.get(
+        "/hub/auth/start",
+        params={
+            "redirect_port": "5555",
+            "code_challenge": _challenge("v" * 64),
+            "code_challenge_method": "S256",
+            "state": "s" * 43,
+        },
+        follow_redirects=False,
+    )
+    state = parse_qs(urlsplit(resp.headers["location"]).query)["state"][0]
+    hub.get(
+        "/hub/auth/discord/callback",
+        params={"error": "x\nFAKE LINE", "state": state},
+        follow_redirects=False,
+    )
+    messages = [r.getMessage() for r in caplog.records if r.name == "lca.hub"]
+    assert any("FAKE LINE" in m for m in messages)
+    assert not any("\n" in m for m in messages)
+
+
 def test_expired_refresh_token_refused(hub, discord, real_clock):
     pair = sign_in(hub, discord, ALICE)
     real_clock.advance(14 * 86400)

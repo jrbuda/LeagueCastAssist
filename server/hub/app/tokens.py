@@ -166,8 +166,8 @@ class TokenService:
             ).fetchone()
         return None if row is None else RefreshRow(**dict(row))
 
-    def use_refresh(self, token: str) -> RefreshRow:
-        """Mark ``token`` rotated and return its row.
+    def check_refresh(self, token: str) -> RefreshRow:
+        """Return the row of a usable refresh token, without rotating it.
 
         Raises ``RefreshReused`` (family already revoked) for a rotated token and
         ``HubError 401 token_invalid`` for an unknown, revoked or expired one.
@@ -182,11 +182,23 @@ class TokenService:
                 raise RefreshReused(row)
             if now >= row.expires_at:
                 raise HubError(401, "token_invalid", "The refresh token has expired.")
-            self.db.conn.execute(
-                "UPDATE refresh_tokens SET rotated_at = ? WHERE token_hash = ?",
-                (now, row.token_hash),
-            )
         return row
+
+    def rotate_refresh(self, row: RefreshRow) -> None:
+        """Mark ``row`` used. Losing a race to another use counts as reuse.
+
+        Call only after every other check passed, so a refusal (gate, Discord down)
+        leaves the token usable for the client's retry.
+        """
+        with self.db.lock:
+            cur = self.db.conn.execute(
+                "UPDATE refresh_tokens SET rotated_at = ? "
+                "WHERE token_hash = ? AND rotated_at IS NULL AND revoked_at IS NULL",
+                (int(self.clock()), row.token_hash),
+            )
+            if cur.rowcount != 1:
+                self.revoke_family(row.family_id)
+                raise RefreshReused(row)
 
     def revoke_family(self, family_id: str) -> None:
         with self.db.lock:
