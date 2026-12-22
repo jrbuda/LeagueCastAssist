@@ -365,17 +365,18 @@ def test_only_one_of_autostream_and_three_lanes_is_ticked(page, fake) -> None:  
     assert page._ticked == {"autostream:thearchiveslol2"}
 
 
-def test_a_held_mode_blocks_both_boxes(page) -> None:  # noqa: ANN001
+def test_a_held_mode_blocks_the_other_box(page) -> None:  # noqa: ANN001
     held_by = {"claim_id": "clm_x", "name": "Ana", "channel": "thearchiveslol2"}
     page._on_doc(doc({"id": "autostream:thearchiveslol2", "available": True, "held_by": held_by}))
-    why = " (AutoStream is held by Ana on thearchiveslol2)"
-    assert box(page, "threeview").text() == "Three-lane view" + why
-    assert box(page, f"autostream:{CHANNEL}").text() == "AutoStream" + why
+    why = "(AutoStream is held by Ana on thearchiveslol2)"
+    assert box(page, "threeview").text() == f"Three-lane view {why}"
     assert not box(page, "threeview").isEnabled()
-    assert not box(page, f"autostream:{CHANNEL}").isEnabled()
+    assert box(page, f"autostream:{CHANNEL}").isEnabled()  # another channel's is independent
     assert box(page, "voicebots").isEnabled()
     page._on_doc(doc({"id": "threeview", "available": True, "held_by": held_by}))
     assert box(page, "threeview").text() == "Three-lane view (held by Ana on thearchiveslol2)"
+    why = "(Three-lane view is held by Ana on thearchiveslol2)"
+    assert box(page, f"autostream:{CHANNEL}").text() == f"AutoStream {why}"
     assert not box(page, f"autostream:{CHANNEL}").isEnabled()
 
 

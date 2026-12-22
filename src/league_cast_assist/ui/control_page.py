@@ -46,9 +46,10 @@ def resource_label(resource: str) -> str:
     }.get(kind, name)
 
 
-def is_mode(resource: str) -> bool:
-    """AutoStream and the three-lane view: only one of them runs at a time (contract §5.2)."""
-    return resource.split(":", 1)[0] in ("autostream", "threeview")
+def rival(resource: str) -> str | None:
+    """AutoStream and the three-lane view never run together (contract §5.2)."""
+    kind = resource.split(":", 1)[0]
+    return {"autostream": "threeview", "threeview": "autostream"}.get(kind)
 
 
 def conflict_text(error: HubError) -> str:
@@ -360,17 +361,13 @@ class ControlPage(QWidget):
                 self._boxes.pop(rid).deleteLater()
         entries = {e.get("id"): e for e in (self._doc or {}).get("resources", [])}
         mine = self.claim_session.claim_id
-        # Someone else's AutoStream or three-lane view, on any channel, blocks both here.
-        mode_held = next(
-            (
-                (rid, entry["held_by"])
-                for rid, entry in entries.items()
-                if is_mode(str(rid))
-                and entry.get("held_by")
-                and entry["held_by"].get("claim_id") != mine
-            ),
-            None,
-        )
+        # What others hold, by kind: their AutoStream, on any channel, blocks the three-lane
+        # view here, and their three-lane view blocks AutoStream.
+        others = {
+            str(rid).split(":", 1)[0]: (str(rid), entry["held_by"])
+            for rid, entry in entries.items()
+            if entry.get("held_by") and entry["held_by"].get("claim_id") != mine
+        }
         for index, rid in enumerate(ids):
             box = self._boxes.get(rid)
             if box is None:
@@ -384,8 +381,8 @@ class ControlPage(QWidget):
             if holder and holder.get("claim_id") != mine:
                 label += f" (held by {holder.get('name')} on {holder.get('channel')})"
                 blocked = True
-            elif is_mode(rid) and mode_held:
-                other, by = mode_held
+            elif (against := rival(rid)) in others:
+                other, by = others[against]
                 label += f" ({resource_label(other)} is held by {by.get('name')} on "
                 label += f"{by.get('channel')})"
                 blocked = True
@@ -400,8 +397,8 @@ class ControlPage(QWidget):
 
     def _toggled(self, rid: str, on: bool) -> None:
         if on:
-            if is_mode(rid):  # ticking one unticks the other
-                self._ticked = {r for r in self._ticked if not is_mode(r)}
+            against = rival(rid)  # ticking one unticks the other
+            self._ticked = {r for r in self._ticked if r.split(":", 1)[0] != against}
             self._ticked.add(rid)
         else:
             self._ticked.discard(rid)

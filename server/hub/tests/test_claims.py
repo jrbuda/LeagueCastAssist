@@ -419,18 +419,19 @@ def test_event_stream_sends_a_change_within_5_seconds(settings):
                 assert second["resources"][0]["held_by"]["name"] == "Alice"
 
 
-# -- autostream or the three-lane view, never both (contract §5.2) ---------------
+# -- autostreams or the three-lane view, never both (contract §5.2) --------------
 
-MODES = [(CH1, f"autostream:{CH1}"), (CH2, f"autostream:{CH2}"), (CH3, f"autostream:{CH3}")]
+AUTOSTREAMS = [(ch, f"autostream:{ch}") for ch in (CH1, CH2, CH3)]
 MODE_PAIRS = [
-    (mine, theirs)
-    for mine in [*MODES, (CH1, "threeview")]
-    for theirs in [*MODES, (CH2, "threeview")]
+    *[(auto, (CH2, "threeview")) for auto in AUTOSTREAMS],
+    *[((CH1, "threeview"), auto) for auto in AUTOSTREAMS],
+    *[(auto, auto) for auto in AUTOSTREAMS],
+    ((CH1, "threeview"), (CH2, "threeview")),
 ]
 
 
 @pytest.mark.parametrize(("mine", "theirs"), MODE_PAIRS)
-def test_only_one_mode_is_held(hub, alice, bob, mine, theirs):
+def test_a_held_mode_blocks_the_other(hub, alice, bob, mine, theirs):
     claim = create(hub, alice, mine[0], [mine[1]]).json()["claim"]
     expected = [{"resource": mine[1], "name": "Alice", "channel": mine[0]}]
     refused = create(hub, bob, theirs[0], [theirs[1]])
@@ -446,8 +447,15 @@ def test_only_one_mode_is_held(hub, alice, bob, mine, theirs):
     assert hub.patch(url, json={"add": [theirs[1]]}, headers=bob).status_code == 200
 
 
-@pytest.mark.parametrize("theirs", [(CH2, f"autostream:{CH2}"), (CH2, "threeview")])
-def test_two_modes_at_the_same_moment_have_one_winner(hub, alice, bob, theirs):
+def test_autostreams_on_three_channels_at_once(hub, alice, bob):
+    for who, (channel, resource) in zip((alice, bob, alice), AUTOSTREAMS, strict=True):
+        assert create(hub, who, channel, [resource]).status_code == 201
+    refused = create(hub, bob, CH1, ["threeview"])
+    assert refused.status_code == 409
+    assert {c["resource"] for c in refused.json()["conflicts"]} == {r for _, r in AUTOSTREAMS}
+
+
+def test_two_modes_at_the_same_moment_have_one_winner(hub, alice, bob):
     barrier = threading.Barrier(2)
     statuses: list[int] = []
 
@@ -457,7 +465,7 @@ def test_two_modes_at_the_same_moment_have_one_winner(hub, alice, bob, theirs):
 
     threads = [
         threading.Thread(target=go, args=(alice, CH1, f"autostream:{CH1}")),
-        threading.Thread(target=go, args=(bob, *theirs)),
+        threading.Thread(target=go, args=(bob, CH2, "threeview")),
     ]
     for thread in threads:
         thread.start()

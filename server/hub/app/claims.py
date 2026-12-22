@@ -34,7 +34,7 @@ RESOURCE_SCOPE = {
 }
 CHANNEL_KINDS = ("overlay", "autostream")
 PLAIN_KINDS = ("voicebots", "threeview")  # the kind is the whole id
-# At most one resource of these kinds is held at any moment (contract §5.2).
+# While one of these kinds is held, the other cannot be (contract §5.2).
 MODE_KINDS = ("autostream", "threeview")
 
 
@@ -42,8 +42,8 @@ def kind_of(resource: str) -> str:
     return resource.split(":", 1)[0]
 
 
-def modes_in(resources: list[str]) -> list[str]:
-    return [r for r in resources if kind_of(r) in MODE_KINDS]
+def modes_in(resources: list[str]) -> set[str]:
+    return {kind for r in resources if (kind := kind_of(r)) in MODE_KINDS}
 
 
 @dataclass
@@ -213,17 +213,18 @@ class ClaimStore:
     ) -> list[dict[str, str]]:
         """Each server has its own ``voicebots``; everything else exists once.
 
-        A held autostream or three-lane view also blocks every other one of them.
+        A held three-lane view also blocks every autostream, and the other way round.
         """
         conflicts = []
-        wants_mode = bool(modes_in(resources))
+        modes = modes_in(resources)
+        blocked_by = {kind for kind in MODE_KINDS if modes - {kind}}
         for claim in self._live(conn):
             if claim.id == exclude:
                 continue
             for resource in claim.resources:
                 if resource == "voicebots" and claim.server != server:
                     continue
-                if resource in resources or (wants_mode and kind_of(resource) in MODE_KINDS):
+                if resource in resources or kind_of(resource) in blocked_by:
                     conflicts.append(
                         {"resource": resource, "name": claim.name, "channel": claim.channel}
                     )
