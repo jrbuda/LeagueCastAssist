@@ -1250,6 +1250,7 @@ class MainWindow(QMainWindow):
                 self._control_page.admin_page.worker,
                 *self._control_page.voicebots_page.workers,
                 *self._control_page.overlay_page.workers,
+                *self._control_page.autostream_page.workers,
             )
             if thread is not None and thread.isRunning()
         ]
@@ -1258,6 +1259,7 @@ class MainWindow(QMainWindow):
         self._hub.cancel_sign_in()
         self._control_page.voicebots_page.shutdown()  # or its polling would never let go
         self._control_page.overlay_page.shutdown()
+        self._control_page.autostream_page.shutdown()
         if self._debug_data_worker is not None:
             self._debug_data_worker.cancel()
         if self._debug_simulation_worker is not None:

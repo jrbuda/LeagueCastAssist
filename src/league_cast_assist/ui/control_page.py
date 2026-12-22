@@ -26,6 +26,7 @@ from league_cast_assist.hub.errors import HubError
 from league_cast_assist.hub.resources import ResourceWatcher
 from league_cast_assist.overlay.publisher import LiveGame, OverlayPublisher
 from league_cast_assist.ui.admin_page import AdminPage, is_admin
+from league_cast_assist.ui.autostream_page import AutoStreamPage
 from league_cast_assist.ui.hub_session import HubCall, HubSession
 from league_cast_assist.ui.overlay_page import OverlayPage
 from league_cast_assist.ui.voicebots_page import VoiceBotsPage
@@ -112,6 +113,8 @@ class ControlPage(QWidget):
         self.overlay_page = OverlayPage(self._publisher)
         self._published.connect(self.overlay_page.render_all)
         self.tabs.addTab(self.overlay_page, "Overlay")
+        self.autostream_page = AutoStreamPage(hub, self.claim_session)
+        self.tabs.addTab(self.autostream_page, "AutoStream")
         self.admin_page = AdminPage(hub)
         self.tabs.addTab(self.admin_page, "Admin")
         self.tabs.currentChanged.connect(self._on_sub_tab)
@@ -205,10 +208,12 @@ class ControlPage(QWidget):
         self._test_bar.setVisible(bool(test))
 
         self.voicebots_page.on_hub_changed()
+        self.autostream_page.on_hub_changed()
         admin = signed_in and is_admin(self._hub)
         for page, visible in (
             (self.voicebots_page, signed_in),
             (self.overlay_page, signed_in),
+            (self.autostream_page, signed_in),
             (self.admin_page, admin),
         ):
             index = self.tabs.indexOf(page)
@@ -246,6 +251,7 @@ class ControlPage(QWidget):
             self._hub.changed.emit()  # the Settings server choice follows the claim
         self.voicebots_page.render_all()
         self.overlay_page.render_all()
+        self.autostream_page.render_all()
         self._render()
 
     # ── actions ────────────────────────────────────────────────────────────
