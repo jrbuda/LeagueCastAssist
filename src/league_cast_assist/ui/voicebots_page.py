@@ -398,6 +398,7 @@ class VoiceBotsPage(QWidget):
             else:
                 self.cards[relay_id] = RelayCard(self, relay)
                 self._card_layout.addWidget(self.cards[relay_id])
+                self.cards[relay_id].show()  # now, not when Qt gets round to it
         if relays and not self._delay_edited and SERVER not in self._calls:
             seconds = next(iter(relays.values())).get("delaySeconds")
             if isinstance(seconds, int | float):
