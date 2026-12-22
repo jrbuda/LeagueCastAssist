@@ -82,6 +82,18 @@ class VoiceBotsClient:
         target = {"scope": "all"} if relay is None else {"relay": relay}
         return self._act("/api/delay", {"seconds": seconds, **target})
 
+    def sync_clocks(self, live: int, spectator: int) -> dict[str, Any]:
+        """Shares both readings and sets every relay's delay to their difference.
+
+        ``/api/clocks`` would only share them; the casters' delay would stay as it was.
+        """
+        body = {"liveSeconds": live, "spectatorSeconds": spectator, "scope": "all"}
+        return self._act("/api/delay", body)
+
+    def clear_clocks(self) -> dict[str, Any]:
+        """Forgets the shared readings. The delay stays."""
+        return self._act("/api/clocks/clear", {})
+
     def set_channels(
         self, relay: str, team: dict[str, str], endpoint: dict[str, str]
     ) -> dict[str, Any]:

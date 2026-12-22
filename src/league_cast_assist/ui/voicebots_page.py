@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
 from league_cast_assist.hub.claims import ClaimSession
 from league_cast_assist.hub.errors import HubError
 from league_cast_assist.hub.voicebots import MAX_DELAY, MIN_DELAY, SERVICE, VoiceBotsClient
+from league_cast_assist.models import MatchState
+from league_cast_assist.ui.clock_sync_box import ClockSyncBox
 from league_cast_assist.ui.hub_session import HubCall, HubSession
 
 POLL_MS = 2000
@@ -31,6 +33,8 @@ GREEN_LABEL = "background:#1d7a3a;color:white;font-weight:bold;padding:4px 10px;
 ERROR = "color:#ff8a8a;"
 
 SERVER = "server"  # the key of actions on every relay at once
+CLOCKS = "clocks"
+NEW_GAME = "new game"
 
 
 def _plain(text: str = "") -> QLabel:
@@ -258,6 +262,8 @@ class VoiceBotsPage(QWidget):
         self.error = _plain()
         self.error.setStyleSheet(ERROR)
         layout.addWidget(self.error)
+        self.clocks = ClockSyncBox(self._send_clocks, self._clear_clocks)
+        layout.addWidget(self.clocks)
         self._card_layout = QVBoxLayout()
         layout.addLayout(self._card_layout)
         layout.addStretch(1)
@@ -318,6 +324,7 @@ class VoiceBotsPage(QWidget):
         self._current = False
         self._delay_edited = False
         self._errors = {}
+        self.clocks.show_note("")
         self.render_all()
 
     # ── calls ──────────────────────────────────────────────────────────────
@@ -372,6 +379,8 @@ class VoiceBotsPage(QWidget):
             if not reading:
                 self._acted += 1
             self._errors[key] = refused[0] if refused else worker.error
+            if key in (CLOCKS, NEW_GAME) and self._errors[key]:
+                self.clocks.show_note(self._errors[key], error=True)
             if key == "status":
                 self._current = bool(reply)
             if reply:
@@ -421,6 +430,31 @@ class VoiceBotsPage(QWidget):
 
         self._call(SERVER, lambda: self.client.set_delay(seconds), done)
 
+    # ── clocks ─────────────────────────────────────────────────────────────
+    def on_match_state(self, state: MatchState) -> None:
+        """Every new state from the game client, also while the tab is not on screen."""
+        if self.clocks.clock.update(state) and self._claims.holds(SERVICE):
+            # The readings of the last game mean nothing in this one.
+            self._call(
+                NEW_GAME,
+                self.client.clear_clocks,
+                lambda _reply: self.clocks.show_note("New game: the clocks were cleared."),
+            )
+
+    def _send_clocks(self, live: int, spectator: int) -> None:
+        def done(reply: dict[str, Any]) -> None:
+            self._delay_edited = False
+            self.clocks.show_note(f"Delay set to {reply.get('delaySeconds')} s.")
+
+        self._call(CLOCKS, lambda: self.client.sync_clocks(live, spectator), done)
+
+    def _clear_clocks(self) -> None:
+        self._call(
+            CLOCKS,
+            self.client.clear_clocks,
+            lambda _reply: self.clocks.show_note("Clocks cleared."),
+        )
+
     # ── drawing ────────────────────────────────────────────────────────────
     def render_all(self) -> None:
         allowed = self._claims.holds(SERVICE)
@@ -428,6 +462,7 @@ class VoiceBotsPage(QWidget):
         for button in (self.start_all, self.stop_all, self.set_delay):
             button.setEnabled(allowed and SERVER not in self._calls)
         self.delay.setEnabled(allowed)
+        self.clocks.render(allowed=allowed, busy=CLOCKS in self._calls)
         shown = [self._errors.get(key, "") for key in ("status", "channels", SERVER)]
         text = "\n".join(dict.fromkeys(e for e in shown if e))
         self.error.setText(text)

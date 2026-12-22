@@ -149,6 +149,7 @@ class MatchStateReducer:
             self._handle_timeline_jump(game_time)
             self._detect_game_stall(game_time)
             self._state.game_time_seconds = game_time
+            self._state.game_time_polled_at = monotonic()
             self._last_game_time = game_time
             self._state.phase = "InProgress"
             self._state.source = "liveclient"
