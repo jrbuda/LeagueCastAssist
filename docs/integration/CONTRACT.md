@@ -1,6 +1,6 @@
 # LCA integration contract
 
-**Status:** agreed (LeagueCastAssist#8). **Version:** 1.2.1.
+**Status:** agreed (LeagueCastAssist#8). **Version:** 1.3.0.
 
 This document is the single source of truth for how LeagueCastAssist (LCA), the LCA Hub,
 VoiceBots, the overlay relay and LeagueStream work together. Every integration issue is
@@ -22,12 +22,17 @@ version.
 | **VoiceBots panel** | `jrbuda/VoiceBotsTA`, `panel/` | `https://voicebots.budaslounge.com/` | Runs the voice relays |
 | **Overlay relay** | `jrbuda/TATwitchHoverExtension`, `relay/` | `https://overlay.budaslounge.com/` | Receives rosters, serves the Twitch extension |
 | **LeagueStream portal** | `jrbuda/LeagueStream`, `portal/` | `https://lca.budaslounge.com/producer/` | Producer API in front of the orchestrator |
-| **LeagueStream orchestrator** | `jrbuda/LeagueStream`, `orchestrator/` | `http://192.168.1.20:8080` (LAN only) | Nodes, matches, streams. Never called by LCA directly |
+| **LeagueStream orchestrator** | `jrbuda/LeagueStream`, `orchestrator/` | `http://192.168.1.20:8080` (LAN only) | Nodes, sessions, stitching, sending to Twitch. Never called by LCA directly |
 | **POV nodes** | `jrbuda/LeagueStream`, `agent/` | `192.168.1.31`, `.32`, `.33` (LAN only) | Spectate and publish. Called only by the orchestrator |
 | **Media server** | `jrbuda/LeagueCastAssist`, `server/lca_server.py` | `https://lca.budaslounge.com/` | Music catalog and files |
 
 Service names used in tokens (`aud`) and in this document:
 `hub`, `voicebots`, `overlay`, `leaguestream`, `media`.
+
+LCA is where producers control everything. The work itself never depends on a producer's PC
+or a developer's PC: LeagueStream sessions run on `192.168.1.20` and the nodes, and keep
+running when LCA closes. The one thing that comes from the producer's PC is its spectator
+clock (§11.3).
 
 All traffic that leaves the LAN is HTTPS, and no party accepts a hub token over plain HTTP.
 The only plain-HTTP calls are LAN-internal server-to-server calls that already exist (portal
@@ -228,8 +233,9 @@ board moves into the hub (§11.1).
 | `overlay:view` | Read channel health |
 | `overlay:publish` | Publish rosters |
 | `leaguestream:view` | Nodes, matches, restream health, events |
-| `leaguestream:solo` | Solo autostream start / stop |
-| `leaguestream:pov` | Friend invites, attach nodes, Multi-POV start / stop |
+| `leaguestream:solo` | Autostream start / stop |
+| `leaguestream:pov` | Friend requests, attach nodes, three-lane view start / stop |
+| `leaguestream:replay` | Instant replays (a stub for now, §11.3) |
 | `media:read` | Music manifest and files |
 
 ### 4.2 Tiers
@@ -238,7 +244,7 @@ board moves into the hub (§11.1).
 |---|---|
 | `none` | none (cannot sign in) |
 | `viewer` | every `:view` scope, `media:read` |
-| `producer` | everything except `hub:admin` and `voicebots:admin` |
+| `producer` | everything except `hub:admin`, `voicebots:admin`, `leaguestream:solo` and `leaguestream:replay` |
 | `admin` | everything |
 
 ### 4.3 Mapping users to tiers
@@ -271,6 +277,19 @@ Rules:
 Changes take effect at the user's next token refresh (at most 10 minutes for access tokens,
 60 s for claim tokens).
 
+**Grants** add single scopes on top of a tier, so automation can be given out without making
+someone an `admin`:
+
+- `leaguestream:solo` and `leaguestream:replay` can be granted, each on its own, to a Discord
+  role or a user of The Archives. No other scope can be granted (`400 invalid_request`).
+- A grant counts only for someone whose tier is `producer`. A `viewer` or `none` gains nothing
+  from it, and an `admin` already has both.
+- `GET /hub/admin/tiers` also returns `"grants": {"roles": [{"id","name","scopes"}], "users": [...]}`.
+- `PUT /hub/admin/grants/roles/{role_id}` / `PUT /hub/admin/grants/users/{user_id}` with
+  `{"scopes": ["leaguestream:solo"]}` sets the whole list; an empty list removes the grant.
+- Audited as `permissions.change`. Changes take effect as for tiers.
+- At first, the Staff role of The Archives is granted both.
+
 ### 4.4 Servers and testers
 
 The Archives is the only production server. Project Central and Buda's Lounge are **test
@@ -282,9 +301,10 @@ A **superadmin** may make a user a **tester** on a test server. Nobody else can,
 
 - A tester must be a member of that test server. Being a tester gives nothing on The Archives
   or on another test server.
-- A tester has the `producer` scopes on that server **without** `overlay:publish`,
-  `leaguestream:solo` and `leaguestream:pov`: overlays, AutoStream and the POV nodes are shared
-  with real broadcasts. A superadmin can allow those per tester (`shared`).
+- A tester has the `producer` scopes on that server **without** `overlay:publish` and
+  `leaguestream:pov`: overlays, AutoStream and the POV nodes are shared with real broadcasts. A
+  superadmin can allow those per tester (`shared`), which also gives `leaguestream:solo` and
+  `leaguestream:replay`. Grants (§4.3) do not count on a test server.
 - The hub checks the tester list on every claim create, change and renew. Removing a tester,
   or taking `shared` away, therefore stops them within 60 s; the hub also ends their claims
   that need what they lost. They can still read status until their access token expires (at
@@ -320,19 +340,26 @@ every 5 minutes, and keep the last good list if the hub is unreachable.
 |---|---|---|---|
 | `voicebots` | `voicebots` | one per Discord server, across all channels | Every relay of the claim's server: one pair per team. |
 | `overlay:<channel>` | `overlay` | one per channel | Channels are independent; several publish at once. |
-| `autostream:<channel>` | `leaguestream` | one per channel | Solo autostream to that Twitch channel. |
+| `autostream:<channel>` | `leaguestream` | one in total, see below | Autostream to that Twitch channel. |
+| `threeview` | `leaguestream` | one in total, see below | The three-lane view. |
 | `pov-node:<node>` | `leaguestream` | one per node | Node names from the orchestrator (§5.3). |
 
 A claim belongs to exactly one channel and one Discord server, the one in the access token
 that made it. Each server has its own relays, so `voicebots` on a test server never conflicts
-with The Archives. `overlay:`, `autostream:` and `pov-node:` are **shared**: they exist once,
+with The Archives. `overlay:`, `autostream:`, `threeview` and `pov-node:` are **shared**: they exist once,
 and a claim on any server blocks them everywhere.
 
 `overlay:` and `autostream:` resources in a claim must
-name that claim's channel. `voicebots` and `pov-node:` may be held by a claim on any channel.
+name that claim's channel. `voicebots`, `threeview` and `pov-node:` may be held by a claim on any
+channel.
 
-Solo autostream runs on a node, so starting it needs **both** `autostream:<channel>` and the
-`pov-node:<node>` it runs on. Multi-POV needs the `pov-node:` resources it uses.
+**Autostream and the three-lane view never run together.** At most one of `threeview` and all
+the `autostream:` resources is held at any moment. Asking for one while someone else holds
+another is `409 claimed_by_other`, and the conflict names the resource that is held. Asking for
+two of them in one claim is `400 invalid_request`.
+
+- An autostream uses one node: it needs `autostream:<channel>` and that `pov-node:<node>`.
+- The three-lane view uses three nodes: it needs `threeview` and three `pov-node:` resources.
 
 ### 5.3 Node list from the orchestrator
 
@@ -360,6 +387,7 @@ Solo autostream runs on a node, so starting it needs **both** `autostream:<chann
   | `voicebots` | `voicebots:start` |
   | `overlay:<channel>` | `overlay:publish` |
   | `autostream:<channel>` | `leaguestream:solo` |
+  | `threeview` | `leaguestream:pov` |
   | `pov-node:<node>` | `leaguestream:pov` |
 
   A claim token's `scopes` hold every scope the user has for that token's service.
@@ -466,9 +494,10 @@ Every party returns errors in one shape, `Content-Type: application/json`:
 | 409 | `claimed_by_other` | Resource held by someone else (with `conflicts`) |
 | 409 | `already_claimed_by_you` | Second claim for the same channel (with `claim`) |
 | 409 | `not_claimed` | Claim token does not cover this route's resource |
-| 409 | `service_busy` | Allowed, but the service cannot do it now (for example the orchestrator already runs a solo session); `detail` says why |
+| 409 | `service_busy` | Allowed, but the service cannot do it now (for example the orchestrator already runs an autostream); `detail` says why |
 | 410 | `claim_ended` | Claim expired or force-released |
 | 429 | `rate_limited` | With `Retry-After` header |
+| 501 | `not_implemented` | In the plan, but not built yet (instant replays, §11.3) |
 | 502 | `upstream_failed` | A service behind this one failed (portal → orchestrator) |
 | 503 | `hub_unavailable` | A web panel could not reach the hub (§8) |
 
@@ -513,7 +542,8 @@ use the hub for permissions and claims **on that user's behalf**.
 | `/hub/claims*` | 60 per minute per user |
 | `/hub/svc/*` | 600 per minute per service |
 | Overlay `POST /api/publish` | 30 per minute per channel |
-| LeagueStream friend invites | 20 names per minute per node |
+| LeagueStream friend requests | 20 names per minute per node |
+| LeagueStream `clock` | 60 per minute per claim |
 
 ---
 
@@ -535,6 +565,7 @@ action, 90-day retention:
   `claim.create`, `claim.renew` (first and every 10th only), `claim.change`, `claim.release`,
   `claim.expire` (recorded when first observed), `claim.force_release`, `permissions.change`,
   `testers.change`.
+- LeagueStream does not audit `clock`; it is sent every few seconds and changes nothing by itself.
 - The hub and VoiceBots add `server`, the Discord server id the action was for.
 
 ---
@@ -582,22 +613,81 @@ Applies to **every** server the panel manages. The hub decides who may see and u
 - The old shared publish token is removed one release after LCA publishing ships.
 
 ### 11.3 LeagueStream portal and orchestrator
-- Portal accepts access tokens on read routes and claim tokens on control routes (§3.5).
-  - `solo_start` → `autostream:<channel>` + `pov-node:<node>` + `leaguestream:solo`.
-  - `solo_stop` → `autostream:<channel>` + `leaguestream:solo`.
-  - Friend invites, POV start / stop → every named `pov-node:<node>` + `leaguestream:pov`.
+
+LCA talks to the portal only. The portal checks the token and passes the action to the
+orchestrator. The portal accepts access tokens on read routes and claim tokens on control
+routes (§3.5).
+
+| Control action | Needs in the claim | Scope |
+|---|---|---|
+| `solo_start` | `autostream:<channel>` and `pov-node:<node>` | `leaguestream:solo` |
+| `solo_stop` | `autostream:<channel>` | `leaguestream:solo` |
+| `friends_request` | every named `pov-node:<node>` | `leaguestream:pov` |
+| `nodes_attach`, `nodes_detach` | `threeview` and every named `pov-node:<node>` | `leaguestream:pov` |
+| `view_start`, `view_stop`, `view_players`, `view_sync`, `clock` | `threeview` | `leaguestream:pov` |
+| `replay_start`, `replay_stop` | one `pov-node:<node>` | `leaguestream:replay` |
+
 - The portal's single-cast claim lock is retired; claims come from the hub (§8 for web users).
 - The orchestrator adds a read-only token type for the hub (§5.3). LCA never receives any
   orchestrator token.
-- **Multi-POV joins through the friends list.** Each node sends friend requests to the
-  players the producer entered, then spectates the game of the player it is assigned to
-  (`POST /spectate/buddy` on the agent), locks the camera to that player and publishes to its
-  own feed path. No tournament code is involved. The existing code-based match flow
-  (`/matches`) stays as it is and is not used by LCA.
-- **Multiview page.** `https://lca.budaslounge.com/producer/multiview` in the portal, behind the
-  portal's Discord login. It shows the feeds of the running Multi-POV session. The stream
-  read token is fetched by the page's script and kept in memory; it never appears in the
-  URL. This is the link LCA copies to the clipboard.
+- **One session at a time.** The orchestrator itself also refuses an autostream while nodes are
+  attached for the three-lane view, and the other way round, with `409 service_busy`.
+- **Sessions outlive LCA.** A claim that ends stops nobody's broadcast: the session keeps
+  running, and whoever claims the same resources next can control or stop it.
+- The existing code-based match flow (`/matches`) stays as it is and is not used by LCA.
+
+**Video path.** Nodes send their picture to the media server on `192.168.1.20` and nowhere
+else. That machine alone sends to Twitch. A Twitch stream key never leaves it and is never sent
+to a node.
+
+**Autostream.** One node joins by **tournament code** and spectates with the automatic
+camera. `192.168.1.20` passes its picture on to the claimed Twitch channel.
+
+**Three-lane view.** Three nodes join through the **friends list**, because a tournament lobby
+has only four spectator slots and the producers need them.
+
+1. `friends_request`: each node sends friend requests to the players the producer listed.
+2. `nodes_attach`: each node spectates the game through any one of its accepted friends from
+   that list. One accepted friend per node is enough, and once in the game a node can follow
+   any player. All three nodes must land in the same game, or the attach fails and says why.
+   The lobby must let everyone spectate (`AllAllowed` on the tournament code). In any other
+   lobby the friends list cannot be used, and the attach says that this is the reason.
+3. `view_start`: each node locks its camera to one player, and `192.168.1.20` stitches the
+   three pictures into one feed: lane 1, 2 and 3 from left to right.
+   - The default is blue side Top, Mid and ADC. The producer can choose red side, or any player
+     for any lane, before the start and while it runs (`view_players`).
+   - If the game does not report the players' roles there is no default, and the producer must
+     choose.
+4. The feed is not sent to Twitch. The producer adds it to OBS and decides when it is on air.
+
+**Clock sync.** The spectator delay varies, so nothing assumes a fixed number.
+
+- The producer's spectator clock is the reference. While `threeview` is held, LCA sends
+  `clock` every 5 s: `{"match_id", "game_time", "age_ms", "trim"}`. `age_ms` is how old the
+  reading was when it was sent. `trim` (−10 to +10 s) is the producer's fine adjustment, for
+  the time the feed takes to reach OBS.
+- `view_start` and `view_sync` hold each lane back so that it matches that clock. The target is
+  1 s or better.
+- A picture can be held back but never moved ahead. If a node is behind the producer's clock,
+  the view still starts, and its state says `behind` and by how many seconds. LCA shows that to
+  the producer.
+- The state always shows each lane's current offset. It never re-syncs by itself, because a
+  sync is visible in the feed; LCA asks for one when the offset passes 3 s.
+- A clock from a different game than the nodes' is ignored and shown as `wrong_game`.
+
+**The feed in OBS.** LCA serves the three-lane feed on the producer's PC as a page for an OBS
+Browser Source (`http://127.0.0.1:<port>/threeview`). LCA fetches the video from the portal
+side with a read credential kept in memory, so the address in OBS holds no secret. The page is
+transparent when there is no feed.
+
+**Multiview page.** `https://lca.budaslounge.com/producer/multiview` in the portal, behind the
+portal's Discord login, shows the stitched feed and each node's own feed. The stream read
+credential is fetched by the page's script and kept in memory; it never appears in the URL.
+
+**Instant replays are a stub.** `replay_start` and `replay_stop` check the claim and scope,
+then answer `501 not_implemented`. The state has `"replay": {"available": false}`, and LCA
+shows the section as planned, with nothing to press. The design comes later in its own contract
+change: one node watches the kill feed and timeline.
 
 ### 11.4 Media server
 - `GET /music/manifest.json` and `/media/*` accept an access token with `media:read`.
@@ -631,7 +721,18 @@ VoiceBots: holder of "voicebots" == this user? (resources stream ≤ 5 s old)
 VoiceBots ── act, audit via=svc_voicebots
 ```
 
-### 12.3 Force-release
+### 12.3 Three-lane view
+```
+LCA ── claim threeview + 3 × pov-node ──▶ Hub
+LCA ── friends_request (player list) ──▶ Portal ──▶ Orchestrator ──▶ 3 nodes
+       players accept; LCA shows which nodes have a friend
+LCA ── nodes_attach ──▶ …  nodes spectate the same game
+LCA ── clock every 5 s ──▶ …
+LCA ── view_start ──▶ …  lanes held to the producer's clock, stitched on 192.168.1.20
+OBS ◀── http://127.0.0.1:<port>/threeview (LCA) ◀── the feed
+```
+
+### 12.4 Force-release
 ```
 Admin ── POST /hub/claims/{id}/force-release ──▶ Hub
 LCA next renew ──▶ 410 claim_ended ──▶ LCA stops integrations
@@ -653,8 +754,13 @@ Services: the holder's claim tokens expire within 60 s; web panels see it on the
 | D7 | Refresh tokens rotate with reuse detection, stored only in Credential Manager | A stolen refresh token is caught on first reuse |
 | D8 | The hub governs every VoiceBots server; The Archives is everyone's default, and test servers are for testers a superadmin adds (replaces "one governed server", 1.1.0) | The owner controls test access in one place, and other users never see the test servers |
 | D9 | Web claims renew while the page is open and end 90 s after it closes | One expiry rule for every client; no forgotten all-night claims |
-| D10 | Multi-POV joins through the friends list, never a tournament code | Works for any observable game, and is the method proven live on the nodes |
+| D10 | The three-lane view joins through the friends list; autostream joins by tournament code | A lobby has four spectator slots, which the producers need. An autostream takes only one |
 | D11 | The multiview link is a portal page behind Discord login, with no token in the URL | A copied or leaked link gives nobody access to the feeds |
-| D12 | Solo autostream also claims the node it runs on | Solo and Multi-POV can never fight over the same node |
+| D12 | Autostream also claims the node it runs on | No two sessions can fight over the same node |
 | D13 | A token acts on one Discord server, and tiers, testers and VoiceBots claims are stored per server | Some users are in both a test server and The Archives; access must never carry over |
 | D14 | Testers cannot reach overlays, AutoStream or POV nodes unless a superadmin allows it per person | Those are shared with real broadcasts |
+| D15 | Autostream and the three-lane view never run together, and only one autostream runs at a time | There are three nodes, and automation cannot tell when to cut to the lanes |
+| D16 | Autostream and replays are granted per role or user, not part of `producer` | Automation goes to a small group: Staff now, a Production Manager role later |
+| D17 | Only `192.168.1.20` sends to Twitch and holds stream keys | One machine does the broadcast, and nothing depends on anyone's PC |
+| D18 | Lanes follow the producer's spectator clock | The producer's picture is what is on air, and the spectator delay varies |
+| D19 | The three-lane feed goes to the producer's OBS, not to Twitch | The producer decides when it is on air |
