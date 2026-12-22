@@ -50,6 +50,7 @@ from .discord_api import DiscordClient
 from .feed import ResourceFeed
 from .gate import Gate
 from .keys import KeyStore
+from .nodes import POLL_TIMEOUT, NodeList
 from .ratelimit import RateLimiter
 from .services import ServiceStore
 from .testers import TesterStore
@@ -94,8 +95,9 @@ def create_app(
     *,
     clock: Callable[[], float] = time.time,
     discord_transport: httpx.BaseTransport | None = None,
+    orchestrator_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
-    """Build the app. ``discord_transport`` replaces the network in tests."""
+    """Build the app. The transports replace the network in tests."""
     settings = settings or Settings()
     keystore = KeyStore(settings.key_dir, clock=clock)
     audit_log = audit.AuditLog(settings.audit_dir, clock=clock)
@@ -111,6 +113,11 @@ def create_app(
     services = ServiceStore(database, clock)
     feed = ResourceFeed(claim_store.resources_doc)
     claim_store.on_change = feed.poke
+    # On the LAN: never through a proxy from the environment.
+    orchestrator_http = httpx.Client(
+        timeout=POLL_TIMEOUT, transport=orchestrator_transport, trust_env=False
+    )
+    nodes = NodeList(database, settings, orchestrator_http, clock, feed.poke)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -131,6 +138,7 @@ def create_app(
                 log.exception("audit prune failed")
             pruner = asyncio.create_task(_prune_daily(audit_log))
             feeder = asyncio.create_task(feed.run())
+            node_poller = asyncio.create_task(nodes.run())
             log.info("hub %s started", __version__)
             try:
                 yield
@@ -139,13 +147,14 @@ def create_app(
                 feed.stop()
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(asyncio.shield(feeder), timeout=5)
-                for task in (pruner, feeder):
+                for task in (pruner, node_poller, feeder):
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await task
         finally:
             database.close()
             http.close()
+            orchestrator_http.close()
             log.removeHandler(handler)
             handler.close()
 
@@ -167,6 +176,7 @@ def create_app(
     app.state.tokens = tokens
     app.state.claims = claim_store
     app.state.feed = feed
+    app.state.nodes = nodes
     app.state.services = services
     errors.install(app)
 
