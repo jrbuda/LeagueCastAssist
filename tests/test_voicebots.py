@@ -301,6 +301,12 @@ def test_status_shows_without_a_claim_but_nothing_can_be_pressed(page, panel) ->
     assert panel.posts() == []
 
 
+def test_a_new_relay_is_on_screen_at_once(page) -> None:  # noqa: ANN001
+    page._on_status({"relays": [relay(3, running=True)]})
+    page.render_all()
+    assert page.cards["relay3"].sound.isVisible()
+
+
 def test_the_claim_turns_the_buttons_on_and_its_end_off(page, claims) -> None:  # noqa: ANN001
     one, two = page.cards["relay1"], page.cards["relay2"]
     claims.create(CHANNEL, ["voicebots"])
