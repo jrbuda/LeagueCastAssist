@@ -268,6 +268,7 @@ def page(session, claims, api):  # noqa: ANN001, ANN201
     claims._on_change = page.render_all
     page.on_hub_changed()
     page.show()
+    page._timer.stop()  # the tests say when to ask, so a slow machine adds no calls of its own
     idle(page)
     yield page
     page.shutdown()
@@ -418,7 +419,10 @@ def test_a_slow_start_does_not_block_the_other_relay(page, claims, panel) -> Non
     two.start.click()
     assert not two.start.isEnabled() and one.mute.isEnabled()
     one.mute.click()
-    wait_for(lambda: [p for p, _, _ in panel.posts()] == ["/api/start", "/api/mute"])
+    # Two threads, so either may arrive first.
+    wait_for(lambda: {p for p, _, _ in panel.posts()} == {"/api/start", "/api/mute"})
+    wait_for(lambda: "relay1" not in page._calls)
+    assert "relay2" in page._calls  # still starting
     gate.set()
     idle(page)
 
@@ -446,7 +450,10 @@ def test_a_status_from_before_an_action_is_not_shown(page, claims, panel) -> Non
 
 
 def test_it_asks_only_while_on_screen(page, panel) -> None:  # noqa: ANN001
+    page.hide()
+    page.show()
     assert page._timer.isActive() and page._timer.interval() == 2000
+    idle(page)
     page.hide()
     assert not page._timer.isActive()
     before = len(panel.calls)
