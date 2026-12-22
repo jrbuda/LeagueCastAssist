@@ -87,8 +87,7 @@ def test_a_paused_game_does_not_run_on() -> None:
     ("game_time", "players", "new"),
     [
         (602, BLUE, False),
-        (570, BLUE, False),  # exactly 30 s back is still this game
-        (569, BLUE, True),
+        (5, BLUE, False),  # rewound to watch it again, however far
         (602, [*BLUE[:4], ("Fay", "Zed")], False),  # one name read differently
         (602, [], False),  # still loading
         (900, [("Gus", "Ahri"), ("Hal", "Jinx"), ("Ivy", "Lux")], True),
@@ -100,6 +99,33 @@ def test_new_game(game_time, players, new) -> None:  # noqa: ANN001
     assert clock.update(state(600, 100)) is False  # the first one is not a change
     assert clock.update(state(game_time, 102, players)) is new
     assert clock.update(state(game_time + 2, 104, players)) is False  # once only
+
+
+def test_a_reopened_client_is_a_new_game_only_from_earlier_on() -> None:
+    clock = SpectatorClock()
+    clock.update(state(600, 100))
+    assert clock.update(state(700, 200)) is False  # reconnected to the same game
+    assert clock.update(state(5, 300)) is True  # a remake, with the same draft
+
+
+def test_drift_after_a_pause_and_a_rewind() -> None:
+    clock = SpectatorClock()
+    clock.update(state(600, 100))
+    clock.mark_synced(600, 100)
+    clock.update(state(640, 140))
+    assert clock.drift(141) == 0
+    clock.update(state(642, 142))
+    clock.update(state(642, 202, game_stalled=True))  # paused for a minute
+    assert clock.paused and clock.drift(202) == -60
+    clock.update(state(644, 204))
+    assert clock.drift(204) == -60  # still due after the pause
+    clock.mark_synced(644, 204)
+    clock.update(state(500, 206))  # rewinds
+    assert clock.drift(206) == -146
+    clock.update(state(656, 216))  # and goes back to where it was
+    assert clock.drift(216) == 0
+    clock.update(state(10, 218, [("Gus", "Ahri")] * 1 + [("Hal", "Jinx"), ("Ivy", "Lux")]))
+    assert clock.drift(218) == 0  # another game: nothing to compare with
 
 
 def test_the_debug_simulation_is_not_a_game() -> None:
@@ -131,6 +157,41 @@ def test_send_reads_the_spectator_clock_at_the_click(box, page, claims, panel) -
     body = {"liveSeconds": 702, "spectatorSeconds": 603, "scope": "all"}
     assert panel.posts() == [("/api/delay", body, CLAIM)]
     assert box.note.text() == "Delay set to 99 s."
+
+
+def test_a_pause_stops_send_and_asks_for_a_new_sync(box, page, claims, panel) -> None:  # noqa: ANN001
+    claims.create(CHANNEL, ["voicebots"])
+    page.on_match_state(state(600, 100))
+    box.tick()
+    box.live.setText("11:42")
+    box.send.click()
+    idle(page)
+    assert not box.drift.isVisible()
+    page.on_match_state(state(602, 102))
+    page.on_match_state(state(602, 162, game_stalled=True))
+    box.now = lambda: 162.0
+    box.tick()
+    assert box.spectator.text() == "Spectator 10:02 (paused)"
+    assert not box.send.isEnabled() and "once both games are running" in box.drift.text()
+    box.live.returnPressed.emit()  # Enter is no way around it
+    page.on_match_state(state(604, 164))
+    box.now = lambda: 164.0
+    box.tick()
+    assert box.send.isEnabled() and box.drift.isVisible()
+    assert "1:00 behind" in box.drift.text() and box.drift.text().endswith("Sync again.")
+    box.send.click()
+    idle(page)
+    box.tick()
+    assert not box.drift.isVisible()
+    assert [path for path, _, _ in panel.posts()] == ["/api/delay"] * 2
+
+
+def test_a_rewind_clears_nothing(box, page, claims, panel) -> None:  # noqa: ANN001
+    claims.create(CHANNEL, ["voicebots"])
+    page.on_match_state(state(1500, 100))
+    page.on_match_state(state(60, 102))
+    idle(page)
+    assert panel.posts() == []
 
 
 def test_a_bad_clock_is_explained_and_not_sent(box, page, claims, panel) -> None:  # noqa: ANN001
@@ -179,8 +240,9 @@ def test_no_game_and_no_claim(box, page, claims, panel) -> None:  # noqa: ANN001
 
 
 def test_a_new_game_clears_once_and_only_with_the_claim(box, page, claims, panel) -> None:  # noqa: ANN001
+    other = [("Gus", "Ahri"), ("Hal", "Jinx"), ("Ivy", "Lux")]
     page.on_match_state(state(1500, 100))
-    page.on_match_state(state(5, 102))
+    page.on_match_state(state(5, 102, other))
     assert panel.posts() == []  # not ours to clear
     claims.create(CHANNEL, ["voicebots"])
     page.hide()  # also while another tab is on screen

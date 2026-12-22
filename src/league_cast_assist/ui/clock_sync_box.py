@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushBu
 from league_cast_assist.hub.clock_sync import SpectatorClock, format_clock, parse_clock
 
 NO_GAME = "No spectator game running"
+YELLOW = "background:#5c4b00;color:#fff3c4;padding:6px;border-radius:4px;"
 
 
 class ClockSyncBox(QGroupBox):
@@ -31,7 +32,8 @@ class ClockSyncBox(QGroupBox):
         self.live.setPlaceholderText("12:34")
         self.live.setMaximumWidth(90)
         self.live.setToolTip(
-            "Type a time the live game is about to reach, and press Send when it does"
+            "Type a time the live game is about to reach, and press Send when it does.\n"
+            "Not while the live game is paused: wait until both games run again."
         )
         self.live.returnPressed.connect(self._send_clicked)
         self.spectator = QLabel()
@@ -53,6 +55,12 @@ class ClockSyncBox(QGroupBox):
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
         self.show_note("")
+        self.drift = QLabel()
+        self.drift.setTextFormat(Qt.TextFormat.PlainText)
+        self.drift.setWordWrap(True)
+        self.drift.setStyleSheet(YELLOW)
+        self.drift.hide()
+        layout.addWidget(self.drift)
 
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
@@ -68,11 +76,26 @@ class ClockSyncBox(QGroupBox):
         self._timer.stop()
 
     def tick(self) -> None:
-        seconds = self.clock.seconds(self.now())
-        self.spectator.setText(
-            NO_GAME if seconds is None else f"Spectator {format_clock(seconds)}"
-        )
-        self.send.setEnabled(seconds is not None and not self._busy)
+        now = self.now()
+        seconds, paused = self.clock.seconds(now), self.clock.paused
+        text = NO_GAME if seconds is None else f"Spectator {format_clock(seconds)}"
+        self.spectator.setText(f"{text} (paused)" if seconds is not None and paused else text)
+        self.send.setEnabled(self._can_send(seconds))
+
+        drift = self.clock.drift(now)
+        if drift:
+            side = "behind" if drift < 0 else "ahead of"
+            todo = "Sync again once both games are running" if paused else "Sync again"
+            gap = format_clock(round(abs(drift)))
+            self.drift.setText(
+                f"The spectator clock is {gap} {side} where it was at the "
+                f"last sync, after a pause or a jump. {todo}."
+            )
+        self.drift.setVisible(bool(drift))
+
+    def _can_send(self, seconds: float | None) -> bool:
+        # While one game stands still the difference between the clocks is not the delay.
+        return seconds is not None and not self.clock.paused and not self._busy
 
     def render(self, *, allowed: bool, busy: bool) -> None:
         self._busy = busy
@@ -87,7 +110,7 @@ class ClockSyncBox(QGroupBox):
 
     def _send_clicked(self) -> None:
         spectator = self.clock.seconds(self.now())  # first: this is the instant that counts
-        if spectator is None or self._busy:
+        if spectator is None or not self._can_send(spectator):
             return
         try:
             live = parse_clock(self.live.text())

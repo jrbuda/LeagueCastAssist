@@ -324,6 +324,7 @@ class VoiceBotsPage(QWidget):
         self._current = False
         self._delay_edited = False
         self._errors = {}
+        self.clocks.clock.mark_synced(None)
         self.clocks.show_note("")
         self.render_all()
 
@@ -442,18 +443,21 @@ class VoiceBotsPage(QWidget):
             )
 
     def _send_clocks(self, live: int, spectator: int) -> None:
+        read_at = self.clocks.now()
+
         def done(reply: dict[str, Any]) -> None:
             self._delay_edited = False
+            self.clocks.clock.mark_synced(spectator, read_at)
             self.clocks.show_note(f"Delay set to {reply.get('delaySeconds')} s.")
 
         self._call(CLOCKS, lambda: self.client.sync_clocks(live, spectator), done)
 
     def _clear_clocks(self) -> None:
-        self._call(
-            CLOCKS,
-            self.client.clear_clocks,
-            lambda _reply: self.clocks.show_note("Clocks cleared."),
-        )
+        def done(_reply: Any) -> None:
+            self.clocks.clock.mark_synced(None)
+            self.clocks.show_note("Clocks cleared.")
+
+        self._call(CLOCKS, self.client.clear_clocks, done)
 
     # ── drawing ────────────────────────────────────────────────────────────
     def render_all(self) -> None:

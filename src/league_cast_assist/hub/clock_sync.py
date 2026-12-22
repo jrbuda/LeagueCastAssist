@@ -7,8 +7,9 @@ import re
 from league_cast_assist.models import MatchState
 
 DAY = 24 * 3600
-REWIND = 30.0  # seconds the game time must fall back by to mean a new game
-FRESH_FOR = 10.0  # seconds without an answer from the game client before it counts as gone
+FRESH_FOR = 10.0  # seconds without an answer from the game client before its clock is not shown
+CLOSED_FOR = 30.0  # seconds without an answer that mean the game client was closed
+DRIFT = 3.0  # seconds the spectator clock may be off its course before a new sync is due
 
 _CLOCK = re.compile(r"(?:([0-9]{1,2}):([0-9]{2})|([0-9]{1,3})):([0-9]{2})")
 
@@ -47,9 +48,15 @@ class SpectatorClock:
         self._polled_at = 0.0
         self._paused = False
         self._players: frozenset[tuple[str, str | None]] = frozenset()
+        self._synced: tuple[float, float] | None = None  # the clock, and when it was read
 
     def update(self, state: MatchState) -> bool:
-        """True when this is another game than last time, or the same one from the start."""
+        """True when this is another game than last time.
+
+        Going back in time is not enough: a producer may rewind to watch something again. It
+        takes other players or champions, or a game client that was closed and came back
+        earlier in the game (a remake can have the same draft).
+        """
         game_time, polled_at = state.game_time_seconds, state.game_time_polled_at
         if state.source == "debug" or game_time is None or polled_at is None:
             return False
@@ -57,6 +64,7 @@ class SpectatorClock:
             return False  # nothing new from the game client
         players = frozenset((p.stable_key, p.champion_name) for p in state.players)
         before, self._game_time = self._game_time, game_time
+        reopened = polled_at - self._polled_at > CLOSED_FOR
         self._polled_at, self._paused = polled_at, state.game_stalled
         # Fewer than half in common, so one late or renamed player is not another game.
         known = self._players
@@ -64,7 +72,31 @@ class SpectatorClock:
             len(known), len(players)
         )
         self._players = players or known
-        return before is not None and (game_time < before - REWIND or others)
+        new = before is not None and (others or (reopened and game_time < before))
+        if new:
+            self._synced = None
+        return new
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    def mark_synced(self, spectator: float | None, at: float = 0.0) -> None:
+        """The delay was set from this reading. None: there is no sync to compare with."""
+        self._synced = None if spectator is None else (spectator, at)
+
+    def drift(self, now: float) -> float:
+        """How far the clock is from where the last sync says it should be, or 0.
+
+        A pause leaves it behind and a rewind moves it; going back to the same place
+        brings it back to 0.
+        """
+        seconds = self.seconds(now)
+        if self._synced is None or seconds is None:
+            return 0.0
+        spectator, at = self._synced
+        off = seconds - spectator_seconds(spectator, at, now)
+        return off if abs(off) > DRIFT else 0.0
 
     def seconds(self, now: float) -> float | None:
         """None while no game is running."""
