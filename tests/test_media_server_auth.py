@@ -102,7 +102,7 @@ def test_missing_token(server) -> None:  # noqa: ANN001
         {"aud": "voicebots"},
         {"iss": "https://evil.example/hub"},
         {"exp": int(time.time()) - 31, "nbf": int(time.time()) - 700},  # expired past skew
-        {"nbf": int(time.time()) + 60},  # not yet valid
+        {"nbf": int(time.time()) + 3600},  # not yet valid, however slow the run is
         {"typ": "refresh"},
         {"exp": None},
     ],

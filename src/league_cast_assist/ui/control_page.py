@@ -26,6 +26,7 @@ from league_cast_assist.hub.errors import HubError
 from league_cast_assist.hub.resources import ResourceWatcher
 from league_cast_assist.ui.admin_page import AdminPage, is_admin
 from league_cast_assist.ui.hub_session import HubCall, HubSession
+from league_cast_assist.ui.voicebots_page import VoiceBotsPage
 
 LOGGER = logging.getLogger(__name__)
 
@@ -57,7 +58,12 @@ class ControlPage(QWidget):
     _claim_changed = Signal()
     _doc_arrived = Signal(object)
 
-    def __init__(self, hub: HubSession, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        hub: HubSession,
+        parent: QWidget | None = None,
+        live_game: Callable[[], bool] = lambda: False,
+    ) -> None:
         super().__init__(parent)
         self._hub = hub
         self._active = False
@@ -85,6 +91,8 @@ class ControlPage(QWidget):
         layout.addWidget(self._test_bar)
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_claim_tab(), "Claim")
+        self.voicebots_page = VoiceBotsPage(hub, self.claim_session, live_game)
+        self.tabs.addTab(self.voicebots_page, "VoiceBots")
         self.admin_page = AdminPage(hub)
         self.tabs.addTab(self.admin_page, "Admin")
         self.tabs.currentChanged.connect(self._on_sub_tab)
@@ -176,11 +184,13 @@ class ControlPage(QWidget):
             self._test_bar.setText(f"TEST SERVER: {name}")
         self._test_bar.setVisible(bool(test))
 
-        admin_index = self.tabs.indexOf(self.admin_page)
+        self.voicebots_page.on_hub_changed()
         admin = signed_in and is_admin(self._hub)
-        self.tabs.setTabVisible(admin_index, admin)
-        if not admin and self.tabs.currentIndex() == admin_index:
-            self.tabs.setCurrentIndex(0)
+        for page, visible in ((self.voicebots_page, signed_in), (self.admin_page, admin)):
+            index = self.tabs.indexOf(page)
+            if not visible and self.tabs.currentIndex() == index:
+                self.tabs.setCurrentIndex(0)
+            self.tabs.setTabVisible(index, visible)
 
         if self._active and signed_in and client.user is not None:
             self._watcher.start()
@@ -210,6 +220,7 @@ class ControlPage(QWidget):
         if self._hub.claim_held != session.live:
             self._hub.claim_held = session.live
             self._hub.changed.emit()  # the Settings server choice follows the claim
+        self.voicebots_page.render_all()
         self._render()
 
     # ── actions ────────────────────────────────────────────────────────────
