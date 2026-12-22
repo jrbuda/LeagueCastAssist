@@ -1,4 +1,4 @@
-"""Admin routes: tiers, guild roles and live claims (contract §4.3).
+"""Admin routes: tiers, grants, guild roles and live claims (contract §4.3).
 
 No ``from __future__ import annotations`` here, for the reason in ``claims_api``.
 """
@@ -16,7 +16,8 @@ from .config import Settings
 from .directory import Directory
 from .discord_api import DiscordError
 from .errors import HubError
-from .permissions import TIERS
+from .grants import GrantStore, describe, in_order
+from .permissions import GRANTABLE_SCOPES, TIERS
 from .tiers import TierStore
 from .tokens import TokenService, bearer
 
@@ -29,10 +30,15 @@ class TierBody(BaseModel):
     tier: str
 
 
+class GrantBody(BaseModel):
+    scopes: list[str]
+
+
 def build_router(
     *,
     settings: Settings,
     tiers: TierStore,
+    grants: GrantStore,
     claims: ClaimStore,
     tokens: TokenService,
     directory: Directory,
@@ -65,8 +71,10 @@ def build_router(
         return body.tier
 
     def audit(actor: dict[str, Any], target: str, old: str | None, new: str | None) -> None:
-        if old == new:
-            return
+        if old != new:
+            record(actor, target, f"{old or 'unset'} -> {new or 'unset'}")
+
+    def record(actor: dict[str, Any], target: str, detail: str) -> None:
         audit_log.write(
             actor_id=str(actor["sub"]),
             actor_name=str(actor.get("name", "")),
@@ -77,14 +85,16 @@ def build_router(
             action="permissions.change",
             target=target,
             result="ok",
-            detail=f"{old or 'unset'} -> {new or 'unset'}",
+            detail=detail,
         )
 
     @router.get("/tiers")
     def list_tiers() -> dict[str, Any]:
         listing = tiers.list()
-        role_names = directory.role_names() if listing["roles"] else {}
-        user_names = directory.user_names([row["id"] for row in listing["users"]], tiers.guild_id)
+        role_grants, user_grants = grants.list("role"), grants.list("user")
+        role_names = directory.role_names() if listing["roles"] or role_grants else {}
+        user_ids = [row["id"] for row in listing["users"]] + [key for key, _ in user_grants]
+        user_names = directory.user_names(list(dict.fromkeys(user_ids)), tiers.guild_id)
         return {
             "roles": [
                 {"id": r["id"], "name": role_names.get(r["id"], ""), "tier": r["tier"]}
@@ -95,7 +105,38 @@ def build_router(
                 for u in listing["users"]
             ],
             "superadmins": list(settings.superadmins),
+            "grants": {
+                "roles": [
+                    {"id": key, "name": role_names.get(key, ""), "scopes": list(scopes)}
+                    for key, scopes in role_grants
+                ],
+                "users": [
+                    {"id": key, "name": user_names[key], "scopes": list(scopes)}
+                    for key, scopes in user_grants
+                ],
+            },
         }
+
+    def set_grant(actor: dict[str, Any], kind: str, key: str, body: GrantBody) -> dict[str, Any]:
+        if set(body.scopes) - set(GRANTABLE_SCOPES):
+            raise HubError(
+                400,
+                "invalid_request",
+                f"Field 'scopes' may only hold {', '.join(GRANTABLE_SCOPES)}.",
+            )
+        new = in_order(body.scopes)
+        old = grants.set(kind, key, new)
+        if old != new:
+            record(actor, f"{kind}:{key}", describe(old, new))
+        return {"ok": True}
+
+    @router.put("/grants/roles/{role_id}")
+    def grant_role(role_id: str, body: GrantBody, actor: Admin) -> dict[str, Any]:
+        return set_grant(actor, "role", valid_id("role_id", role_id), body)
+
+    @router.put("/grants/users/{user_id}")
+    def grant_user(user_id: str, body: GrantBody, actor: Admin) -> dict[str, Any]:
+        return set_grant(actor, "user", valid_id("user_id", user_id), body)
 
     @router.put("/tiers/roles/{role_id}")
     def put_role(role_id: str, body: TierBody, actor: Admin) -> dict[str, Any]:

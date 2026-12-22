@@ -1,4 +1,4 @@
-"""The Admin sub-tab: tiers, live claims and, for superadmins, testers (contract §4.3, §4.4)."""
+"""The Admin sub-tab: tiers, grants, live claims and testers (contract §4.3, §4.4)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from typing import Any
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QGroupBox,
     QHBoxLayout,
@@ -29,6 +30,7 @@ from league_cast_assist.ui.hub_session import HubCall, HubSession
 
 TIERS = ("viewer", "producer", "admin")  # "none" is the same as no row: use Remove
 SHARED = "Can use live overlays, AutoStream and POV PCs"
+GRANTS = (("leaguestream:solo", "AutoStream"), ("leaguestream:replay", "Instant replays"))
 NOT_MEMBER = "not in this server"
 REASON_MIN, REASON_MAX = 3, 200
 
@@ -85,6 +87,7 @@ class AdminPage(QWidget):
         layout.addWidget(self._error)
 
         layout.addWidget(self._build_tiers())
+        layout.addWidget(self._build_grants())
         layout.addWidget(self._build_claims())
         self._testers_box = self._build_testers()
         layout.addWidget(self._testers_box)
@@ -130,6 +133,38 @@ class AdminPage(QWidget):
         self._remove_user = QPushButton("Remove")
         self._remove_user.clicked.connect(self._remove_user_clicked)
         for widget in (self._user_id, self._user_tier, self._add_user, self._remove_user):
+            row.addWidget(widget)
+        row.addStretch(1)
+        layout.addLayout(row)
+        return box
+
+    def _build_grants(self) -> QGroupBox:
+        box = QGroupBox("Grants in The Archives (for producers; admins already have these)")
+        layout = QVBoxLayout(box)
+        self.grants_table = _table(["Role or user", "Discord id", "May use"])
+        layout.addWidget(self.grants_table)
+        row = QHBoxLayout()
+        self._grant_boxes = {scope: QCheckBox(label) for scope, label in GRANTS}
+        for tick in self._grant_boxes.values():
+            row.addWidget(tick)
+        row.addStretch(1)
+        layout.addLayout(row)
+        row = QHBoxLayout()
+        self._grant_role = QComboBox()
+        self._grant_role.setMinimumContentsLength(16)
+        self._set_role_grant = QPushButton("Set for role")
+        self._set_role_grant.clicked.connect(self._set_role_grant_clicked)
+        self._grant_user = QLineEdit()
+        self._grant_user.setPlaceholderText("Discord id")
+        self._grant_user.setMinimumWidth(180)  # a whole id fits
+        self._set_user_grant = QPushButton("Set for user")
+        self._set_user_grant.clicked.connect(self._set_user_grant_clicked)
+        self._remove_grant = QPushButton("Remove")
+        self._remove_grant.clicked.connect(self._remove_grant_clicked)
+        for widget in (
+            self._grant_role, self._set_role_grant,
+            self._grant_user, self._set_user_grant, self._remove_grant,
+        ):  # fmt: skip
             row.addWidget(widget)
         row.addStretch(1)
         layout.addLayout(row)
@@ -254,6 +289,7 @@ class AdminPage(QWidget):
     def _set_enabled(self, enabled: bool) -> None:
         for button in (
             self._add_role, self._remove_role, self._add_user, self._remove_user,
+            self._set_role_grant, self._set_user_grant, self._remove_grant,
             self._force, self._refresh, self._add_tester, self._remove_tester,
         ):  # fmt: skip
             button.setEnabled(enabled)
@@ -281,10 +317,24 @@ class AdminPage(QWidget):
             self.users_table.setItem(r, 1, _cell(user_id, selectable=False))
             self.users_table.setItem(r, 2, _cell("admin (fixed)", selectable=False))
 
+        labels = dict(GRANTS)
+        self.grants_table.setRowCount(0)
+        for kind in ("roles", "users"):
+            for grant in (doc.get("grants") or {}).get(kind, []):
+                r = self.grants_table.rowCount()
+                self.grants_table.insertRow(r)
+                name = grant.get("name") or grant["id"]
+                key = f"{kind}/{grant['id']}"
+                self.grants_table.setItem(r, 0, _cell(name, key))
+                self.grants_table.setItem(r, 1, _cell(grant["id"]))
+                may_use = ", ".join(labels.get(s, s) for s in grant["scopes"])
+                self.grants_table.setItem(r, 2, _cell(may_use))
+
     def _fill_role_pick(self, roles: list[dict[str, str]]) -> None:
-        self._role_pick.clear()
-        for role in roles:
-            self._role_pick.addItem(role["name"], role["id"])
+        for pick in (self._role_pick, self._grant_role):
+            pick.clear()
+            for role in roles:
+                pick.addItem(role["name"], role["id"])
 
     def _fill_claims(self, doc: dict[str, Any]) -> None:
         self.claims_table.setRowCount(0)
@@ -374,6 +424,29 @@ class AdminPage(QWidget):
         picked = self._selected(self.users_table)
         if picked and self.confirm(f"Remove the tier of {picked[1] or picked[0]}?"):
             self._change("DELETE", f"/admin/tiers/users/{picked[0]}")
+
+    def _set_grant(self, target: str) -> bool:
+        scopes = [scope for scope, tick in self._grant_boxes.items() if tick.isChecked()]
+        if not scopes:
+            self._show_error("Tick what to allow first. Use Remove to take a grant away.")
+            return False
+        self._change("PUT", f"/admin/grants/{target}", {"scopes": scopes})
+        return True
+
+    def _set_role_grant_clicked(self) -> None:
+        role_id = self._grant_role.currentData()
+        if role_id:
+            self._set_grant(f"roles/{role_id}")
+
+    def _set_user_grant_clicked(self) -> None:
+        user_id = self._valid_id(self._grant_user)
+        if user_id and self._set_grant(f"users/{user_id}"):
+            self._grant_user.clear()
+
+    def _remove_grant_clicked(self) -> None:
+        picked = self._selected(self.grants_table)
+        if picked and self.confirm(f"Remove the grants of {picked[1]}?"):
+            self._change("PUT", f"/admin/grants/{picked[0]}", {"scopes": []})
 
     def _force_clicked(self) -> None:
         picked = self._selected(self.claims_table)

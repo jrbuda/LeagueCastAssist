@@ -6,7 +6,7 @@ import os
 import sqlite3
 import threading
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -29,6 +29,16 @@ CREATE TABLE IF NOT EXISTS user_tiers (
     tier       TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (guild_id, user_id)
+);
+
+-- Single scopes on top of the producer tier (contract §4.3). kind: role or user.
+CREATE TABLE IF NOT EXISTS grants (
+    guild_id   TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    target_id  TEXT NOT NULL,
+    scope      TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, kind, target_id, scope)
 );
 
 -- Who may use a test server (contract §4.4).

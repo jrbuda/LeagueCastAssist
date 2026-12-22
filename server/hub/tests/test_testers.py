@@ -179,7 +179,7 @@ def test_a_producer_who_tests_switches_servers(hub):
     pat = Session(hub, PAT).on()
     assert pat.user["server"] == HOME  # The Archives stays the default
     assert [s["name"] for s in pat.user["servers"]] == ["The Archives", "Buda's Lounge"]
-    assert set(SHARED_SCOPES) <= set(pat.user["scopes"])
+    assert {"overlay:publish", "leaguestream:pov"} <= set(pat.user["scopes"])
     pat.on(LOUNGE)
     assert pat.user["server"] == LOUNGE
     assert set(pat.user["scopes"]) == set(TIER_SCOPES["producer"]) - set(SHARED_SCOPES)

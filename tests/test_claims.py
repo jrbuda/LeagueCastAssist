@@ -352,6 +352,43 @@ def test_resources_held_by_others_or_offline_are_disabled(page) -> None:  # noqa
     assert not page._stale.isHidden()
 
 
+def test_only_one_of_autostream_and_three_lanes_is_ticked(page, fake) -> None:  # noqa: ANN001
+    page._on_doc(doc())
+    auto, lanes = f"autostream:{CHANNEL}", "threeview"
+    assert box(page, lanes).text() == "Three-lane view"
+    box(page, auto).setChecked(True)
+    box(page, lanes).setChecked(True)
+    assert box(page, lanes).isChecked() and not box(page, auto).isChecked()
+    assert page._ticked == {lanes}
+    page._channel.setCurrentText("thearchiveslol2")
+    box(page, "autostream:thearchiveslol2").setChecked(True)
+    assert page._ticked == {"autostream:thearchiveslol2"}
+
+
+def test_a_held_mode_blocks_both_boxes(page) -> None:  # noqa: ANN001
+    held_by = {"claim_id": "clm_x", "name": "Ana", "channel": "thearchiveslol2"}
+    page._on_doc(doc({"id": "autostream:thearchiveslol2", "available": True, "held_by": held_by}))
+    why = " (AutoStream is held by Ana on thearchiveslol2)"
+    assert box(page, "threeview").text() == "Three-lane view" + why
+    assert box(page, f"autostream:{CHANNEL}").text() == "AutoStream" + why
+    assert not box(page, "threeview").isEnabled()
+    assert not box(page, f"autostream:{CHANNEL}").isEnabled()
+    assert box(page, "voicebots").isEnabled()
+    page._on_doc(doc({"id": "threeview", "available": True, "held_by": held_by}))
+    assert box(page, "threeview").text() == "Three-lane view (held by Ana on thearchiveslol2)"
+    assert not box(page, f"autostream:{CHANNEL}").isEnabled()
+
+
+def test_my_own_mode_can_be_swapped(qapp, page) -> None:  # noqa: ANN001
+    page.claim_session.create(CHANNEL, ["threeview"])
+    qapp.processEvents()
+    held_by = {"claim_id": page.claim_session.claim_id, "name": "Me", "channel": CHANNEL}
+    page._on_doc(doc({"id": "threeview", "available": True, "held_by": held_by}))
+    assert box(page, "threeview").isChecked() and box(page, f"autostream:{CHANNEL}").isEnabled()
+    box(page, f"autostream:{CHANNEL}").setChecked(True)
+    assert page._ticked == {f"autostream:{CHANNEL}"} and page._update.isEnabled()
+
+
 def test_claim_update_release_and_locked_channel(qapp, page, fake) -> None:  # noqa: ANN001
     page._on_doc(doc())
     assert not page._claim.isEnabled()

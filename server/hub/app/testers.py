@@ -6,13 +6,15 @@ from collections.abc import Callable
 
 from .config import Settings
 from .db import Database
-from .permissions import SHARED_SCOPES, TIER_SCOPES
+from .permissions import GRANTABLE_SCOPES, SHARED_SCOPES, TIER_SCOPES
 
 
 def tester_scopes(shared: bool) -> tuple[str, ...]:
     """Producer scopes, without those for shared resources unless allowed."""
     producer = TIER_SCOPES["producer"]
-    return producer if shared else tuple(s for s in producer if s not in SHARED_SCOPES)
+    if shared:
+        return (*producer, *GRANTABLE_SCOPES)
+    return tuple(s for s in producer if s not in SHARED_SCOPES)
 
 
 class TesterStore:

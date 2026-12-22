@@ -32,6 +32,7 @@ RESOURCE_SERVICE = {
     "voicebots": "voicebots",
     "overlay": "overlay",
     "autostream": "leaguestream",
+    "threeview": "leaguestream",
     "pov-node": "leaguestream",
 }
 
