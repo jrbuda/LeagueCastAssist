@@ -63,6 +63,14 @@ class Settings:
     test_guilds: tuple[str, ...] = field(default_factory=lambda: _list("HUB_TEST_GUILDS", ""))
     superadmins: tuple[str, ...] = field(default_factory=lambda: _list("HUB_SUPERADMINS", ""))
 
+    # -- The orchestrator's node list (contract §5.3). Without a token it is not read.
+    orchestrator_url: str = field(
+        default_factory=lambda: _str("HUB_ORCHESTRATOR_URL", "http://192.168.1.20:8080").rstrip("/")
+    )
+    orchestrator_read_token: str = field(
+        default_factory=lambda: _str("HUB_ORCHESTRATOR_READ_TOKEN", ""), repr=False
+    )
+
     @property
     def test_servers(self) -> tuple[str, ...]:
         """``test_guilds`` without repeats. The Archives is never a test server."""
