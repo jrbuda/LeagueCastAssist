@@ -70,9 +70,13 @@ class ClaimSession:
         return resource in self.resources
 
     def token_for(self, service: str) -> str | None:
-        """The newest claim token for that service, while the claim lives."""
-        with self._lock:
-            return self._tokens.get(service) if self.live else None
+        """The newest claim token for that service, while the claim lives.
+
+        Never waits for a renew in progress: with a slow hub that takes longer than the
+        overlay relay waits for a publish. ``_tokens`` is replaced, never changed in place.
+        """
+        tokens = self._tokens
+        return tokens.get(service) if self.live else None
 
     # ── changing it ────────────────────────────────────────────────────────
     def create(self, channel: str, resources: list[str]) -> None:

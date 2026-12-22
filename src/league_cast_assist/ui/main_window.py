@@ -417,7 +417,9 @@ class MainWindow(QMainWindow):
     # ── workers ────────────────────────────────────────────────────────────
     def _start_worker(self) -> None:
         self._restart_after_stop = False
-        self._thread, self._worker = start_data_worker(self._settings)
+        self._thread, self._worker = start_data_worker(
+            self._settings, self._control_page.live_game_data.update
+        )
         self._worker.state_updated.connect(self._update_state)
         self._worker.status_updated.connect(self.statusBar().showMessage)
         self._worker.patch_update_available.connect(self._show_patch_update_available)
@@ -1247,6 +1249,7 @@ class MainWindow(QMainWindow):
                 self._control_page.worker,
                 self._control_page.admin_page.worker,
                 *self._control_page.voicebots_page.workers,
+                *self._control_page.overlay_page.workers,
             )
             if thread is not None and thread.isRunning()
         ]
@@ -1254,6 +1257,7 @@ class MainWindow(QMainWindow):
     def _cancel_workers_for_close(self) -> None:
         self._hub.cancel_sign_in()
         self._control_page.voicebots_page.shutdown()  # or its polling would never let go
+        self._control_page.overlay_page.shutdown()
         if self._debug_data_worker is not None:
             self._debug_data_worker.cancel()
         if self._debug_simulation_worker is not None:

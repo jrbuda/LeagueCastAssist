@@ -1,0 +1,248 @@
+{
+  "activePlayer": {
+    "error": "Spectator mode doesn't currently support this feature"
+  },
+  "allPlayers": [
+    {
+      "championName": "Nami",
+      "isBot": false,
+      "isDead": false,
+      "items": [],
+      "level": 9,
+      "position": "UTILITY",
+      "rawChampionName": "game_character_displayname_Nami",
+      "respawnTimer": 0.0,
+      "riotIdGameName": "Jolt",
+      "riotIdTagLine": "TEST",
+      "scores": {
+        "assists": 7,
+        "creepScore": 20,
+        "deaths": 2,
+        "kills": 1,
+        "wardScore": 41.963951110839844
+      },
+      "summonerName": "Jolt#TEST",
+      "team": "CHAOS"
+    },
+    {
+      "championName": "Yunara",
+      "isBot": false,
+      "isDead": false,
+      "items": [],
+      "level": 11,
+      "position": "BOTTOM",
+      "rawChampionName": "game_character_displayname_Yunara",
+      "respawnTimer": 0.0,
+      "riotIdGameName": "Iris",
+      "riotIdTagLine": "TEST",
+      "scores": {
+        "assists": 8,
+        "creepScore": 140,
+        "deaths": 2,
+        "kills": 3,
+        "wardScore": 12.274031639099121
+      },
+      "team": "CHAOS"
+    },
+    {
+      "championName": "Aurora",
+      "isBot": false,
+      "isDead": false,
+      "items": [],
+      "level": 12,
+      "position": "",
+      "rawChampionName": "game_character_displayname_Aurora",
+      "respawnTimer": 0.0,
+      "riotId": "Halo#TEST",
+      "riotIdGameName": "Halo",
+      "riotIdTagLine": "TEST",
+      "summonerName": "Halo#TEST",
+      "team": "CHAOS"
+    },
+    {
+      "championName": "Vi",
+      "isBot": false,
+      "isDead": false,
+      "items": [],
+      "level": 12,
+      "position": "JUNGLE",
+      "rawChampionName": "game_character_displayname_Vi",
+      "respawnTimer": 0.0,
+      "riotId": "Gust#TEST",
+      "riotIdGameName": "Gust",
+      "riotIdTagLine": "TEST",
+      "scores": {
+        "assists": 8,
+        "creepScore": 130,
+        "deaths": 1,
+        "kills": 4,
+        "wardScore": 18.091421127319336
+      },
+      "summonerName": "Gust#TEST",
+      "team": "CHAOS"
+    },
+    {
+      "championName": "Renekton",
+      "isBot": false,
+      "isDead": false,
+      "items": [],
+      "level": 14,
+      "position": "TOP",
+      "rawChampionName": "game_character_displayname_Renekton",
+      "respawnTimer": 0.0,
+      "riotId": "Fjord#TEST",
+      "riotIdGameName": "Fjord",
+      "riotIdTagLine": "TEST",
+      "scores": {
+        "assists": 4,
+        "creepScore": 150,
+        "deaths": 5,
+        "kills": 6,
+        "wardScore": 8.259727478027344
+      },
+      "summonerName": "Fjord#TEST",
+      "team": "CHAOS"
+    },
+    {
+      "championName": "Nautilus",
+      "isBot": false,
+      "isDead": false,
+      "items": [],
+      "level": 9,
+      "position": "",
+      "rawChampionName": "game_character_displayname_Nautilus",
+      "respawnTimer": 0.0,
+      "riotId": "Éclair#TEST",
+      "riotIdGameName": "Éclair",
+      "riotIdTagLine": "TEST",
+      "scores": {
+        "assists": 1,
+        "creepScore": 30,
+        "deaths": 4,
+        "kills": 3,
+        "wardScore": 32.43785858154297
+      },
+      "summonerName": "Éclair#TEST",
+      "team": "ORDER"
+    },
+    {
+      "championName": "Miss Fortune",
+      "isBot": false,
+      "isDead": false,
+      "items": [],
+      "level": 10,
+      "position": "NONE",
+      "rawChampionName": "game_character_displayname_MissFortune",
+      "respawnTimer": 0.0,
+      "riotId": "Dune#TEST",
+      "riotIdGameName": "Dune",
+      "riotIdTagLine": "TEST",
+      "scores": {
+        "assists": 2,
+        "creepScore": 160,
+        "deaths": 4,
+        "kills": 0,
+        "wardScore": 2.6560940742492676
+      },
+      "summonerName": "Dune#TEST",
+      "team": "ORDER"
+    },
+    {
+      "championName": "LeBlanc",
+      "isBot": false,
+      "isDead": false,
+      "items": [],
+      "level": 13,
+      "rawChampionName": "game_character_displayname_Leblanc",
+      "respawnTimer": 0.0,
+      "riotId": "Cinder#TEST",
+      "riotIdGameName": "Cinder",
+      "riotIdTagLine": "TEST",
+      "scores": {
+        "assists": 1,
+        "creepScore": 140,
+        "deaths": 1,
+        "kills": 2,
+        "wardScore": 15.49555778503418
+      },
+      "summonerName": "Cinder#TEST",
+      "team": "ORDER"
+    },
+    {
+      "championName": "Wukong",
+      "isBot": false,
+      "isDead": false,
+      "items": [],
+      "level": 11,
+      "position": "jungle",
+      "rawChampionName": "game_character_displayname_MonkeyKing",
+      "respawnTimer": 0.0,
+      "riotId": "Bo#TEST",
+      "riotIdGameName": "Bo",
+      "riotIdTagLine": "TEST",
+      "scores": {
+        "assists": 3,
+        "creepScore": 120,
+        "deaths": 3,
+        "kills": 2,
+        "wardScore": 17.512245178222656
+      },
+      "summonerName": "Bo#TEST",
+      "team": "ORDER"
+    },
+    {
+      "championName": "Kai'Sa",
+      "isBot": false,
+      "isDead": false,
+      "items": [],
+      "level": 14,
+      "position": "TOP",
+      "rawChampionName": "game_character_displayname_GnarBig",
+      "respawnTimer": 0.0,
+      "riotId": "Ash Ketchup#TEST",
+      "riotIdGameName": "Ash Ketchup",
+      "riotIdTagLine": "TEST",
+      "scores": {
+        "assists": 1,
+        "creepScore": 130,
+        "deaths": 6,
+        "kills": 5,
+        "wardScore": 15.791608810424805
+      },
+      "summonerName": "Ash Ketchup#TEST",
+      "team": "ORDER"
+    },
+    {
+      "championName": "Vi",
+      "isBot": false,
+      "isDead": false,
+      "items": [],
+      "level": 12,
+      "position": "",
+      "rawChampionName": "game_character_displayname_Vi",
+      "respawnTimer": 0.0,
+      "riotId": "Kelp#TEST",
+      "riotIdGameName": "Gust",
+      "riotIdTagLine": "TEST",
+      "scores": {
+        "assists": 8,
+        "creepScore": 130,
+        "deaths": 1,
+        "kills": 4,
+        "wardScore": 18.091421127319336
+      },
+      "summonerName": "Gust#TEST",
+      "team": "CHAOS"
+    }
+  ],
+  "events": {
+    "Events": []
+  },
+  "gameData": {
+    "gameMode": "CLASSIC",
+    "gameTime": 1120.1397705078125,
+    "mapName": "Map11",
+    "mapNumber": 11,
+    "mapTerrain": "Default"
+  }
+}
