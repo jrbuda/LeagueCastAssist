@@ -101,6 +101,34 @@ def test_new_game(game_time, players, new) -> None:  # noqa: ANN001
     assert clock.update(state(game_time + 2, 104, players)) is False  # once only
 
 
+OTHERS = [("Gus", "Ahri"), ("Hal", "Jinx"), ("Ivy", "Lux")]
+
+
+def test_the_match_id_decides() -> None:
+    clock = SpectatorClock()
+    clock.update(state(600, 100, match_id=1))
+    assert clock.update(state(5, 200, OTHERS, match_id=1)) is False  # whatever else changed
+    assert clock.update(state(7, 202, OTHERS, match_id=2)) is True  # same draft, no gap
+    assert clock.update(state(9, 204, OTHERS, match_id=2)) is False
+
+
+def test_a_match_id_that_comes_or_goes_is_no_new_game() -> None:
+    clock = SpectatorClock()
+    steps = [(600, None), (602, 1), (604, None), (606, 1)]
+    for at, (game_time, match_id) in enumerate(steps, 100):
+        assert clock.update(state(game_time, at, match_id=match_id)) is False
+    assert clock.update(state(608, 104)) is False
+    assert clock.update(state(610, 105, match_id=2)) is True  # changed while it was away
+
+
+def test_a_new_game_is_reported_once_when_its_id_comes_late() -> None:
+    clock = SpectatorClock()
+    clock.update(state(600, 100, match_id=1))
+    assert clock.update(state(5, 102, OTHERS)) is True
+    assert clock.update(state(7, 104, OTHERS, match_id=2)) is False
+    assert clock.update(state(9, 106, OTHERS, match_id=3)) is True
+
+
 def test_a_reopened_client_is_a_new_game_only_from_earlier_on() -> None:
     clock = SpectatorClock()
     clock.update(state(600, 100))

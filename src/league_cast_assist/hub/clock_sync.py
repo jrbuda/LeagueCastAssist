@@ -48,14 +48,15 @@ class SpectatorClock:
         self._polled_at = 0.0
         self._paused = False
         self._players: frozenset[tuple[str, str | None]] = frozenset()
+        self._match_id: int | None = None  # the last one the League client gave
         self._synced: tuple[float, float] | None = None  # the clock, and when it was read
 
     def update(self, state: MatchState) -> bool:
         """True when this is another game than last time.
 
-        Going back in time is not enough: a producer may rewind to watch something again. It
-        takes other players or champions, or a game client that was closed and came back
-        earlier in the game (a remake can have the same draft).
+        The match ID decides. Without one it takes other players or champions, or a game
+        client that was closed and came back earlier in the game (a remake can have the same
+        draft). Going back in time is not enough: a producer may rewind to watch again.
         """
         game_time, polled_at = state.game_time_seconds, state.game_time_polled_at
         if state.source == "debug" or game_time is None or polled_at is None:
@@ -72,7 +73,13 @@ class SpectatorClock:
             len(known), len(players)
         )
         self._players = players or known
-        new = before is not None and (others or (reopened and game_time < before))
+        match_id, known_id = state.match_id, self._match_id
+        if match_id is not None and known_id is not None:
+            new = match_id != known_id
+        else:
+            new = before is not None and (others or (reopened and game_time < before))
+        # A new game without an ID yet: when it comes, it is not another new game.
+        self._match_id = match_id if match_id is not None or new else known_id
         if new:
             self._synced = None
         return new
