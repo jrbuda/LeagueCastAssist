@@ -101,6 +101,8 @@ ROUTES = [
     ("DELETE", f"{TIERS_URL}/roles/{ROLE_A}"),
     ("PUT", f"{TIERS_URL}/users/{BOB}"),
     ("DELETE", f"{TIERS_URL}/users/{BOB}"),
+    ("PUT", f"/hub/admin/grants/roles/{ROLE_A}"),
+    ("PUT", f"/hub/admin/grants/users/{BOB}"),
     ("GET", "/hub/admin/roles"),
     ("GET", "/hub/admin/claims"),
 ]
@@ -143,6 +145,7 @@ def test_round_trip(hub, admin_settings):
             {"id": GONE, "name": "", "tier": "none"},
         ],
         "superadmins": [ROOT],
+        "grants": {"roles": [], "users": []},
     }
     for path in (f"roles/{ROLE_A}", f"users/{BOB}", f"users/{GONE}", f"users/{BOB}"):
         assert hub.delete(f"{TIERS_URL}/{path}", headers=admin).status_code == 200

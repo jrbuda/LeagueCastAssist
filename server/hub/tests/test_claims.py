@@ -13,7 +13,7 @@ import uvicorn
 from fastapi.testclient import TestClient
 
 from app.main import create_app
-from app.permissions import TIER_SCOPES
+from app.permissions import GRANTABLE_SCOPES, TIER_SCOPES
 from conftest import FakeClock
 
 ALICE = "100000000000000001"
@@ -34,19 +34,20 @@ def hub(settings, real_clock):
         yield client
 
 
-def headers(client, user_id: str, name: str, tier: str) -> dict[str, str]:
-    token, _ = client.app.state.tokens.access_token(user_id, name, tier, TIER_SCOPES[tier])
+def headers(client, user_id: str, name: str, tier: str, granted=()) -> dict[str, str]:
+    scopes = (*TIER_SCOPES[tier], *granted)
+    token, _ = client.app.state.tokens.access_token(user_id, name, tier, scopes)
     return {"Authorization": f"Bearer {token}"}
 
 
 @pytest.fixture
 def alice(hub):
-    return headers(hub, ALICE, "Alice", "producer")
+    return headers(hub, ALICE, "Alice", "producer", GRANTABLE_SCOPES)
 
 
 @pytest.fixture
 def bob(hub):
-    return headers(hub, BOB, "Bob", "producer")
+    return headers(hub, BOB, "Bob", "producer", GRANTABLE_SCOPES)
 
 
 def add_node(client, name: str, available: bool = True) -> None:
@@ -338,6 +339,7 @@ def test_resources_document_shape(hub, alice):
         "autostream:thearchiveslol",
         "autostream:thearchiveslol2",
         "autostream:thearchiveslol3",
+        "threeview",
     ]
     assert doc["nodes_stale_since"] is None
     assert abs(doc["server_time"] - time.time()) < 5
@@ -415,3 +417,80 @@ def test_event_stream_sends_a_change_within_5_seconds(settings):
                 second = read_event(lines)
                 assert time.monotonic() - started < 5
                 assert second["resources"][0]["held_by"]["name"] == "Alice"
+
+
+# -- autostreams or the three-lane view, never both (contract §5.2) --------------
+
+AUTOSTREAMS = [(ch, f"autostream:{ch}") for ch in (CH1, CH2, CH3)]
+MODE_PAIRS = [
+    *[(auto, (CH2, "threeview")) for auto in AUTOSTREAMS],
+    *[((CH1, "threeview"), auto) for auto in AUTOSTREAMS],
+    *[(auto, auto) for auto in AUTOSTREAMS],
+    ((CH1, "threeview"), (CH2, "threeview")),
+]
+
+
+@pytest.mark.parametrize(("mine", "theirs"), MODE_PAIRS)
+def test_a_held_mode_blocks_the_other(hub, alice, bob, mine, theirs):
+    claim = create(hub, alice, mine[0], [mine[1]]).json()["claim"]
+    expected = [{"resource": mine[1], "name": "Alice", "channel": mine[0]}]
+    refused = create(hub, bob, theirs[0], [theirs[1]])
+    assert (refused.status_code, refused.json()["error"]) == (409, "claimed_by_other")
+    assert refused.json()["conflicts"] == expected
+
+    other = create(hub, bob, theirs[0], ["voicebots"]).json()["claim"]
+    url = f"/hub/claims/{other['id']}"
+    refused = hub.patch(url, json={"add": [theirs[1]]}, headers=bob)
+    assert (refused.status_code, refused.json()["conflicts"]) == (409, expected)
+
+    hub.delete(f"/hub/claims/{claim['id']}", headers=alice)
+    assert hub.patch(url, json={"add": [theirs[1]]}, headers=bob).status_code == 200
+
+
+def test_autostreams_on_three_channels_at_once(hub, alice, bob):
+    for who, (channel, resource) in zip((alice, bob, alice), AUTOSTREAMS, strict=True):
+        assert create(hub, who, channel, [resource]).status_code == 201
+    refused = create(hub, bob, CH1, ["threeview"])
+    assert refused.status_code == 409
+    assert {c["resource"] for c in refused.json()["conflicts"]} == {r for _, r in AUTOSTREAMS}
+
+
+def test_two_modes_at_the_same_moment_have_one_winner(hub, alice, bob):
+    barrier = threading.Barrier(2)
+    statuses: list[int] = []
+
+    def go(who, channel, resource):
+        barrier.wait()
+        statuses.append(create(hub, who, channel, [resource]).status_code)
+
+    threads = [
+        threading.Thread(target=go, args=(alice, CH1, f"autostream:{CH1}")),
+        threading.Thread(target=go, args=(bob, CH2, "threeview")),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(statuses) == [201, 409]
+
+
+def test_two_modes_in_one_claim_are_refused(hub, alice):
+    both = create(hub, alice, CH1, [f"autostream:{CH1}", "threeview"])
+    assert (both.status_code, both.json()["error"]) == (400, "invalid_request")
+    claim = create(hub, alice, CH1, [f"autostream:{CH1}"]).json()["claim"]
+    url = f"/hub/claims/{claim['id']}"
+    added = hub.patch(url, json={"add": ["threeview"]}, headers=alice)
+    assert (added.status_code, added.json()["error"]) == (400, "invalid_request")
+    assert held(hub, alice, "threeview") is None
+    swap = {"add": ["threeview"], "remove": [f"autostream:{CH1}"]}
+    swapped = hub.patch(url, json=swap, headers=alice)
+    assert swapped.json()["claim"]["resources"] == ["threeview"]
+    assert set(swapped.json()["claim_tokens"]) == {"leaguestream"}
+
+
+def test_threeview_needs_only_the_pov_scope(hub):
+    plain = headers(hub, ALICE, "Alice", "producer")
+    refused = create(hub, plain, CH1, [f"autostream:{CH1}"])
+    assert (refused.status_code, refused.json()["error"]) == (403, "not_permitted")
+    assert create(hub, plain, CH1, ["threeview"]).status_code == 201
+    assert create(hub, plain, CH2, ["threeview:x"]).status_code == 404

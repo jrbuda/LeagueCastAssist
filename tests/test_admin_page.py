@@ -30,6 +30,7 @@ class AdminHub:
         self.calls: list[tuple[str, str, Any]] = []
         self.roles = [{"id": "11", "name": "Producers", "tier": "producer"}]
         self.users = [{"id": "22", "name": "Ana", "tier": "viewer"}]
+        self.grants: dict[str, list[dict[str, Any]]] = {"roles": [], "users": []}
         self.testers = {
             LOUNGE["id"]: [
                 {"id": "33", "name": "Bo", "shared": False},
@@ -59,9 +60,8 @@ class AdminHub:
         self.calls.append((request.method, path, body))
         method = request.method
         if path == "/admin/tiers":
-            return httpx.Response(
-                200, json={"roles": self.roles, "users": self.users, "superadmins": [OWNER]}
-            )
+            doc = {"roles": self.roles, "users": self.users, "superadmins": [OWNER]}
+            return httpx.Response(200, json={**doc, "grants": self.grants})
         if path == "/admin/roles":
             return httpx.Response(200, json=[{"id": "11", "name": "Producers"},
                                              {"id": "12", "name": "Casters"}])  # fmt: skip
@@ -84,6 +84,12 @@ class AdminHub:
             self.users = [u for u in self.users if u["id"] != key]
             if method == "PUT":
                 self.users.append({"id": key, "name": "", "tier": body["tier"]})
+            return httpx.Response(200, json={"ok": True})
+        if kind.startswith("/admin/grants/"):
+            rows = self.grants[kind.rsplit("/", 1)[1]]
+            rows[:] = [g for g in rows if g["id"] != key]
+            if body["scopes"]:
+                rows.append({"id": key, "name": "", "scopes": body["scopes"]})
             return httpx.Response(200, json={"ok": True})
         if kind.startswith("/owner/testers/"):
             server = kind.rsplit("/", 1)[1]
@@ -195,6 +201,34 @@ def test_add_and_remove_user_and_superadmins_read_only(qapp, ring, admin_hub) ->
     page._remove_user.click()
     idle(page)
     assert ("DELETE", "/admin/tiers/users/22", None) in admin_hub.changes()
+
+
+def test_set_and_remove_grants(qapp, ring, admin_hub) -> None:  # noqa: ANN001
+    page = opened(qapp, admin_hub, ring)
+    page._grant_role.setCurrentIndex(1)  # Casters
+    page._set_role_grant.click()
+    assert admin_hub.changes() == [] and not page._error.isHidden()  # nothing ticked
+
+    page._grant_boxes["leaguestream:solo"].setChecked(True)
+    page._set_role_grant.click()
+    idle(page)
+    page._grant_boxes["leaguestream:replay"].setChecked(True)
+    page._grant_user.setText("55")
+    page._set_user_grant.click()
+    idle(page)
+    both = {"scopes": ["leaguestream:solo", "leaguestream:replay"]}
+    assert admin_hub.changes() == [
+        ("PUT", "/admin/grants/roles/12", {"scopes": ["leaguestream:solo"]}),
+        ("PUT", "/admin/grants/users/55", both),
+    ]
+    assert texts(page.grants_table, 1) == ["12", "55"]
+    assert texts(page.grants_table, 2) == ["AutoStream", "AutoStream, Instant replays"]
+
+    select(page.grants_table, 1)
+    page._remove_grant.click()
+    idle(page)
+    assert admin_hub.changes()[-1] == ("PUT", "/admin/grants/users/55", {"scopes": []})
+    assert texts(page.grants_table, 1) == ["12"]
 
 
 def test_remove_asks_first(qapp, ring, admin_hub) -> None:  # noqa: ANN001

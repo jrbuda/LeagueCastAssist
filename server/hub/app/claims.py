@@ -29,13 +29,21 @@ RESOURCE_SCOPE = {
     "voicebots": "voicebots:start",
     "overlay": "overlay:publish",
     "autostream": "leaguestream:solo",
+    "threeview": "leaguestream:pov",
     "pov-node": "leaguestream:pov",
 }
 CHANNEL_KINDS = ("overlay", "autostream")
+PLAIN_KINDS = ("voicebots", "threeview")  # the kind is the whole id
+# While one of these kinds is held, the other cannot be (contract §5.2).
+MODE_KINDS = ("autostream", "threeview")
 
 
 def kind_of(resource: str) -> str:
     return resource.split(":", 1)[0]
+
+
+def modes_in(resources: list[str]) -> set[str]:
+    return {kind for r in resources if (kind := kind_of(r)) in MODE_KINDS}
 
 
 @dataclass
@@ -172,7 +180,7 @@ class ClaimStore:
         offered_nodes = self._offered_nodes(conn)
         for resource in resources:
             kind, _, rest = resource.partition(":")
-            if kind not in RESOURCE_SERVICE or (kind == "voicebots") != (resource == "voicebots"):
+            if kind not in RESOURCE_SERVICE or (kind in PLAIN_KINDS) != (resource == kind):
                 raise HubError(404, "not_found", f"Unknown resource '{resource}'.")
             if kind in CHANNEL_KINDS:
                 if rest not in self.settings.channels:
@@ -191,18 +199,32 @@ class ClaimStore:
                 403, "not_permitted", f"Claiming these resources needs {', '.join(missing)}."
             )
 
+    @staticmethod
+    def _check_one_mode(resources: list[str]) -> None:
+        if len(modes_in(resources)) > 1:
+            raise HubError(
+                400,
+                "invalid_request",
+                "Field 'resources': autostream and the three-lane view cannot run together.",
+            )
+
     def _conflicts(
         self, conn: sqlite3.Connection, server: str, resources: list[str], exclude: str | None
     ) -> list[dict[str, str]]:
-        """Each server has its own ``voicebots``; everything else exists once."""
+        """Each server has its own ``voicebots``; everything else exists once.
+
+        A held three-lane view also blocks every autostream, and the other way round.
+        """
         conflicts = []
+        modes = modes_in(resources)
+        blocked_by = {kind for kind in MODE_KINDS if modes - {kind}}
         for claim in self._live(conn):
             if claim.id == exclude:
                 continue
             for resource in claim.resources:
                 if resource == "voicebots" and claim.server != server:
                     continue
-                if resource in resources:
+                if resource in resources or kind_of(resource) in blocked_by:
                     conflicts.append(
                         {"resource": resource, "name": claim.name, "channel": claim.channel}
                     )
@@ -247,6 +269,7 @@ class ClaimStore:
         with self._txn() as (conn, records):
             self._expire_due(conn, records)
             self._check_resources(conn, channel, wanted, actor)
+            self._check_one_mode(wanted)
             mine = [
                 c
                 for c in self._live(conn)
@@ -365,14 +388,13 @@ class ClaimStore:
             claim = self._held_by(conn, claim_id, actor)
             self._same_server(claim, actor)
             new_add = [r for r in add if r not in claim.resources]
+            kept = [r for r in [*claim.resources, *new_add] if r not in remove]
             if new_add:
                 self._check_resources(conn, claim.channel, new_add, actor)
+                self._check_one_mode(kept)
                 conflicts = self._conflicts(conn, claim.server, new_add, exclude=claim.id)
                 if conflicts:
                     raise self._conflict_error(conflicts)
-            kept = [r for r in claim.resources if r not in remove] + [
-                r for r in new_add if r not in remove
-            ]
             conn.execute("DELETE FROM claim_resources WHERE claim_id = ?", (claim.id,))
             conn.executemany(
                 "INSERT INTO claim_resources(claim_id, resource) VALUES(?, ?)",
@@ -450,6 +472,7 @@ class ClaimStore:
         ]
         ids = [f"overlay:{ch}" for ch in self.settings.channels]
         ids += [f"autostream:{ch}" for ch in self.settings.channels]
+        ids.append("threeview")
         held_nodes = {r.split(":", 1)[1] for r in holders if r.startswith("pov-node:")}
         node_names = sorted({n for n, ok in nodes.items() if ok} | held_nodes)
         ids += [f"pov-node:{n}" for n in node_names]

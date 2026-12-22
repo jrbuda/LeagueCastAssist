@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from .discord_api import DiscordClient, DiscordError, Member
+from .grants import GrantStore
 from .permissions import TIER_SCOPES
 from .testers import TesterStore, tester_scopes
 from .tiers import TierStore
@@ -60,11 +61,13 @@ class Gate:
         discord: DiscordClient,
         tiers: TierStore,
         testers: TesterStore,
+        grants: GrantStore,
         clock: Callable[[], float],
     ) -> None:
         self.discord = discord
         self.tiers = tiers
         self.testers = testers
+        self.grants = grants
         self.settings = tiers.settings
         self.clock = clock
         self._lock = threading.Lock()
@@ -100,7 +103,10 @@ class Gate:
         tier = self.tiers.resolve(user_id, member.roles)
         if tier == "none":
             return NO_TIER
-        return Access(home, tier, TIER_SCOPES[tier])
+        scopes = TIER_SCOPES[tier]
+        if tier == "producer":  # nobody else gains from a grant
+            scopes += self.grants.resolve(user_id, member.roles)
+        return Access(home, tier, scopes)
 
     def _test(self, server: str, user_id: str) -> Access | None:
         superadmin = user_id in self.settings.superadmins

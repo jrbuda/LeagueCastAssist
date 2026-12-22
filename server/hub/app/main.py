@@ -18,7 +18,7 @@ Routes, all under ``/hub`` (Apache forwards the prefix unchanged)::
     PATCH /hub/claims/{id}           add or remove resources (contract §6.5)
     DELETE /hub/claims/{id}          release (contract §6.6)
     POST /hub/claims/{id}/force-release   admin only (contract §6.7)
-    /hub/admin/*                     tiers, guild roles, live claims (contract §4.3)
+    /hub/admin/*                     tiers, grants, guild roles, live claims (§4.3)
     /hub/owner/*                     testers on the test servers, superadmins only (§4.4)
     /hub/svc/*                       the same for the web panels (contract §8)
 
@@ -49,6 +49,7 @@ from .directory import Directory
 from .discord_api import DiscordClient
 from .feed import ResourceFeed
 from .gate import Gate
+from .grants import GrantStore
 from .keys import KeyStore
 from .nodes import POLL_TIMEOUT, NodeList
 from .ratelimit import RateLimiter
@@ -106,7 +107,8 @@ def create_app(
     discord = DiscordClient(settings, http)
     tiers = TierStore(database, settings, clock)
     testers = TesterStore(database, settings, clock)
-    gate = Gate(discord, tiers, testers, clock)
+    grants = GrantStore(database, settings, clock)
+    gate = Gate(discord, tiers, testers, grants, clock)
     directory = Directory(discord, clock)
     tokens = TokenService(keystore, database, settings, clock)
     claim_store = ClaimStore(database, settings, audit_log, clock)
@@ -172,6 +174,7 @@ def create_app(
     app.state.db = database
     app.state.tiers = tiers
     app.state.testers = testers
+    app.state.grants = grants
     app.state.gate = gate
     app.state.tokens = tokens
     app.state.claims = claim_store
@@ -235,6 +238,7 @@ def create_app(
         admin_api.build_router(
             settings=settings,
             tiers=tiers,
+            grants=grants,
             claims=claim_store,
             tokens=tokens,
             directory=directory,

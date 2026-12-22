@@ -8,6 +8,10 @@
     .venv/bin/python manage.py tier-clear --role <id>
     .venv/bin/python manage.py tier-clear --user <id>
     .venv/bin/python manage.py tier-list
+    .venv/bin/python manage.py grant-set --role <id> <scope> [<scope>]
+    .venv/bin/python manage.py grant-set --user <id> <scope> [<scope>]
+    .venv/bin/python manage.py grant-clear --role <id>
+    .venv/bin/python manage.py grant-clear --user <id>
     .venv/bin/python manage.py import-voicebots-permissions <permissions.json> --guild <id>
     .venv/bin/python manage.py service-create <id>
     .venv/bin/python manage.py service-disable <id>
@@ -26,8 +30,9 @@ from collections.abc import Callable, Sequence
 from app.audit import AuditLog
 from app.config import Settings
 from app.db import Database
+from app.grants import GrantStore, describe, in_order
 from app.keys import KeyStore, KeyStoreError
-from app.permissions import TIERS
+from app.permissions import GRANTABLE_SCOPES, TIERS
 from app.services import SERVICE_IDS, ServiceError, ServiceStore
 from app.tiers import TierStore
 from app.voicebots_import import GrantsError, read_grants
@@ -64,7 +69,14 @@ def _parser() -> argparse.ArgumentParser:
     tier_set.add_argument("tier", choices=TIERS)
     tier_clear = commands.add_parser("tier-clear", help="remove a role or user mapping")
     _target(tier_clear)
-    commands.add_parser("tier-list", help="show role and user mappings and superadmins")
+    commands.add_parser("tier-list", help="show role and user mappings, grants and superadmins")
+    grant_set = commands.add_parser(
+        "grant-set", help="give a producer role or user these scopes, and no other grant"
+    )
+    _target(grant_set)
+    grant_set.add_argument("scopes", nargs="+", choices=GRANTABLE_SCOPES)
+    grant_clear = commands.add_parser("grant-clear", help="remove a role's or user's grants")
+    _target(grant_clear)
     importer = commands.add_parser(
         "import-voicebots-permissions", help="copy one guild's grants from the VoiceBots panel"
     )
@@ -186,6 +198,7 @@ def _tiers(settings: Settings, args: argparse.Namespace, clock: Callable[[], flo
     db.open()
     try:
         store = TierStore(db, settings, clock)
+        grants = GrantStore(db, settings, clock)
         if args.command == "tier-list":
             listing = store.list()
             print(f"guild {store.guild_id}")
@@ -193,11 +206,17 @@ def _tiers(settings: Settings, args: argparse.Namespace, clock: Callable[[], flo
                 print(f"role {row['id']}: {row['tier']}")
             for row in listing["users"]:
                 print(f"user {row['id']}: {row['tier']}")
+            for grant_kind in ("role", "user"):
+                for target, scopes in grants.list(grant_kind):
+                    print(f"grant {grant_kind} {target}: {', '.join(scopes)}")
             for user_id in settings.superadmins:
                 print(f"superadmin {user_id}: admin")
             return
         kind, key = ("role", args.role) if args.role else ("user", args.user)
-        if args.command == "tier-set":
+        if args.command.startswith("grant-"):
+            scopes = in_order(args.scopes if args.command == "grant-set" else ())
+            detail = describe(grants.set(kind, key, scopes), scopes)
+        elif args.command == "tier-set":
             setter = store.set_role if kind == "role" else store.set_user
             old = setter(key, args.tier)
             detail = f"{old or 'unset'} -> {args.tier}"
