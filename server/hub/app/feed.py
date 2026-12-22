@@ -2,7 +2,7 @@
 
 One background task recomputes the document every 2 s, and at once after every
 claim write (``poke``). Each open stream sends it on connect, whenever it
-changes, and every 15 s as a keep-alive.
+changes, and every 2 s as a keep-alive.
 """
 
 from __future__ import annotations
@@ -20,7 +20,8 @@ from .claims import for_server
 log = logging.getLogger("lca.hub")
 
 RECOMPUTE_EVERY = 2.0
-KEEPALIVE_EVERY = 15.0
+# The web panels refuse to act on a copy older than 5 s (contract §8).
+KEEPALIVE_EVERY = 2.0
 STREAM_TICK = 0.25
 
 

@@ -31,7 +31,7 @@ from league_cast_assist.hub.token_store import TokenStore
 LOGGER = logging.getLogger(__name__)
 
 REFRESH_BELOW_SECONDS = 120
-# The hub sends a keep-alive every 15 s; silence for twice that means the stream is dead.
+# The hub sends a keep-alive every 2 s; this much silence means the stream is dead.
 STREAM_READ_TIMEOUT = 30
 
 

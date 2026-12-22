@@ -287,3 +287,9 @@ def test_event_stream(svc_settings, members):
             assert read_event(lines)["resources"][0]["held_by"] is None
             assert claim(client, svc(secret)).status_code == 201
             assert read_event(lines)["resources"][0]["held_by"]["name"] == "Alice"
+            # Nothing changes now, yet a panel must keep hearing from the hub: it refuses
+            # to act on a copy older than 5 s.
+            for _ in range(2):
+                started = time.monotonic()
+                read_event(lines)
+                assert time.monotonic() - started < 4
