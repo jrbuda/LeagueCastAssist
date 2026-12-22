@@ -650,6 +650,8 @@ has only four spectator slots and the producers need them.
 2. `nodes_attach`: each node spectates the game through any one of its accepted friends from
    that list. One accepted friend per node is enough, and once in the game a node can follow
    any player. All three nodes must land in the same game, or the attach fails and says why.
+   The lobby must let everyone spectate (`AllAllowed` on the tournament code). In any other
+   lobby the friends list cannot be used, and the attach says that this is the reason.
 3. `view_start`: each node locks its camera to one player, and `192.168.1.20` stitches the
    three pictures into one feed: lane 1, 2 and 3 from left to right.
    - The default is blue side Top, Mid and ADC. The producer can choose red side, or any player
