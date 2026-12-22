@@ -89,6 +89,8 @@ class MatchState(BaseModel):
     status: str = "League client not connected"
     source: str = "none"
     game_time_seconds: float | None = None
+    match_id: int | None = None  # None while the League client does not say
+    game_time_polled_at: float | None = None  # time.monotonic() when the client said so
     blue_team: TeamState = Field(
         default_factory=lambda: TeamState(side="blue", display_name="Blue Team")
     )

@@ -465,6 +465,7 @@ class MainWindow(QMainWindow):
             return
         self._state = state
         self._match_page.update_state(state)
+        self._control_page.voicebots_page.on_match_state(state)
         self.statusBar().showMessage(state.status)
 
         if self._debug_simulation_active or state.source == "debug":

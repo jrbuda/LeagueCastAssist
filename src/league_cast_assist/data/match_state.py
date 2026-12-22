@@ -80,6 +80,18 @@ class MatchStateReducer:
             self._state.status = f"League client connected: {phase}"
         return self._state
 
+    def apply_gameflow_session(self, payload: dict | None) -> MatchState:
+        """Takes the match ID, which the client also gives while spectating."""
+        payload = payload or {}
+        game_data = payload.get("gameData")
+        match_id = int_or_none(game_data.get("gameId")) if isinstance(game_data, dict) else None
+        # Outside a game this can still be the previous one's.
+        running = payload.get("phase") in {
+            "GameStart", "InProgress", "Reconnect", "WatchInProgress"
+        }  # fmt: skip
+        self._state.match_id = match_id or None if running else None
+        return self._state
+
     def apply_lobby(self, payload: dict | None) -> MatchState:
         if not payload:
             return self._state
@@ -149,6 +161,7 @@ class MatchStateReducer:
             self._handle_timeline_jump(game_time)
             self._detect_game_stall(game_time)
             self._state.game_time_seconds = game_time
+            self._state.game_time_polled_at = monotonic()
             self._last_game_time = game_time
             self._state.phase = "InProgress"
             self._state.source = "liveclient"

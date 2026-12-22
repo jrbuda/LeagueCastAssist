@@ -193,6 +193,7 @@ class AppController:
         client = self._get_lcu_client()
         if client is None:
             result.status = "League client not connected"
+            self._reducer.apply_gameflow_session(None)
             return
 
         try:
@@ -205,9 +206,11 @@ class AppController:
 
             champ_select = await optional_get(client.champ_select_session)
             await self._reducer.apply_champ_select(champ_select)
+            self._reducer.apply_gameflow_session(await optional_get(client.gameflow_session))
         except (httpx.HTTPError, OSError, UnicodeDecodeError, ValueError) as exc:
             LOGGER.debug("LCU poll failed", exc_info=True)
             result.status = f"LCU unavailable: {exc.__class__.__name__}"
+            self._reducer.apply_gameflow_session(None)
             self._lcu_client = None
             self._lcu_connection = None
 

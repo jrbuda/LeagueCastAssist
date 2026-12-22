@@ -120,6 +120,7 @@ async def test_reducer_builds_live_state_with_item_value() -> None:
         }
     )
 
+    assert state.game_time_polled_at is not None
     assert state.phase == "InProgress"
     assert state.blue_team.players[0].display_name == "Blue Player"
     assert state.blue_team.players[0].riot_id == "Blue Player#NA1"

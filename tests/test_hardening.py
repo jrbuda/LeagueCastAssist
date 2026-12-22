@@ -281,3 +281,47 @@ async def test_poll_lcu_catches_oserror(monkeypatch) -> None:
     # Must not raise; OSError must be caught inside _poll_lcu.
     await controller._poll_lcu(result)
     assert result.lcu_connected is False
+
+
+@pytest.mark.anyio
+async def test_match_id_comes_from_the_client_and_only_during_a_game(monkeypatch) -> None:
+    states: list[MatchState] = []
+    controller = AppController(
+        AppSettings(), state_callback=states.append, status_callback=lambda _: None
+    )
+    session: dict = {}
+
+    class FakeLcu:
+        async def gameflow_phase(self):
+            return session.get("phase")
+
+        async def gameflow_session(self):
+            if session.get("fails"):
+                raise httpx.ConnectError("gone")
+            return session
+
+        async def lobby(self):
+            return None
+
+        async def champ_select_session(self):
+            return None
+
+    async def no_live_data():
+        raise httpx.ConnectError("no game")
+
+    monkeypatch.setattr(controller, "_should_poll_lcu", lambda: True)
+    monkeypatch.setattr(controller, "_get_lcu_client", lambda: FakeLcu())
+    monkeypatch.setattr(controller._live_client, "all_game_data", no_live_data)
+    seen = []
+    for change in (
+        {"phase": "ChampSelect", "gameData": {"gameId": 0}},
+        {"phase": "InProgress", "gameData": {"gameId": 5671807115}},
+        {"phase": "Lobby"},  # still names the last game
+        {"phase": "WatchInProgress", "gameData": None},
+        {"phase": "InProgress", "gameData": {"gameId": 5671881755}},
+        {"fails": True},
+    ):
+        session.update(change)
+        await controller.poll_once()
+        seen.append(states[-1].match_id)
+    assert seen == [None, 5671807115, None, None, 5671881755, None]
