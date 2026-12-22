@@ -220,7 +220,9 @@ class MainWindow(QMainWindow):
         self._tabs.addTab(self._music_page, "Music")
         self._telestrator_page = TelestratorPage(self._settings)
         self._tabs.addTab(self._telestrator_page, "Telestrator")
-        self._control_page = ControlPage(self._hub)
+        self._control_page = ControlPage(
+            self._hub, live_game=lambda: self._state.source == "liveclient"
+        )
         self._tabs.addTab(self._control_page, "Control")
         self._tabs.setCurrentIndex(0)
         self._tabs.currentChanged.connect(self._on_tab_changed)
@@ -1243,12 +1245,14 @@ class MainWindow(QMainWindow):
                 self._hub.worker,
                 self._control_page.worker,
                 self._control_page.admin_page.worker,
+                *self._control_page.voicebots_page.workers,
             )
             if thread is not None and thread.isRunning()
         ]
 
     def _cancel_workers_for_close(self) -> None:
         self._hub.cancel_sign_in()
+        self._control_page.voicebots_page.shutdown()  # or its polling would never let go
         if self._debug_data_worker is not None:
             self._debug_data_worker.cancel()
         if self._debug_simulation_worker is not None:
