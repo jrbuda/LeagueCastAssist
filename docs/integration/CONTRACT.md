@@ -1,6 +1,6 @@
 # LCA integration contract
 
-**Status:** agreed (LeagueCastAssist#8). **Version:** 1.3.0.
+**Status:** agreed (LeagueCastAssist#8). **Version:** 1.4.0.
 
 This document is the single source of truth for how LeagueCastAssist (LCA), the LCA Hub,
 VoiceBots, the overlay relay and LeagueStream work together. Every integration issue is
@@ -340,8 +340,8 @@ every 5 minutes, and keep the last good list if the hub is unreachable.
 |---|---|---|---|
 | `voicebots` | `voicebots` | one per Discord server, across all channels | Every relay of the claim's server: one pair per team. |
 | `overlay:<channel>` | `overlay` | one per channel | Channels are independent; several publish at once. |
-| `autostream:<channel>` | `leaguestream` | one in total, see below | Autostream to that Twitch channel. |
-| `threeview` | `leaguestream` | one in total, see below | The three-lane view. |
+| `autostream:<channel>` | `leaguestream` | one per channel, see below | Autostream to that Twitch channel. |
+| `threeview` | `leaguestream` | one, see below | The three-lane view. |
 | `pov-node:<node>` | `leaguestream` | one per node | Node names from the orchestrator (§5.3). |
 
 A claim belongs to exactly one channel and one Discord server, the one in the access token
@@ -353,10 +353,13 @@ and a claim on any server blocks them everywhere.
 name that claim's channel. `voicebots`, `threeview` and `pov-node:` may be held by a claim on any
 channel.
 
-**Autostream and the three-lane view never run together.** At most one of `threeview` and all
-the `autostream:` resources is held at any moment. Asking for one while someone else holds
-another is `409 claimed_by_other`, and the conflict names the resource that is held. Asking for
-two of them in one claim is `400 invalid_request`.
+**Autostream and the three-lane view never run together.** While anyone holds `threeview`, no
+`autostream:` resource can be claimed, and the other way round. Asking anyway is
+`409 claimed_by_other`, and the conflict names every resource that is in the way. Asking for
+both in one claim is `400 invalid_request`.
+
+**Autostreams on different channels run side by side**, each with its own claim, up to one per
+node: three.
 
 - An autostream uses one node: it needs `autostream:<channel>` and that `pov-node:<node>`.
 - The three-lane view uses three nodes: it needs `threeview` and three `pov-node:` resources.
@@ -621,7 +624,7 @@ routes (§3.5).
 | Control action | Needs in the claim | Scope |
 |---|---|---|
 | `solo_start` | `autostream:<channel>` and `pov-node:<node>` | `leaguestream:solo` |
-| `solo_stop` | `autostream:<channel>` | `leaguestream:solo` |
+| `solo_stop`, `solo_scene` | `autostream:<channel>` | `leaguestream:solo` |
 | `friends_request` | every named `pov-node:<node>` | `leaguestream:pov` |
 | `nodes_attach`, `nodes_detach` | `threeview` and every named `pov-node:<node>` | `leaguestream:pov` |
 | `view_start`, `view_stop`, `view_players`, `view_sync`, `clock` | `threeview` | `leaguestream:pov` |
@@ -630,8 +633,11 @@ routes (§3.5).
 - The portal's single-cast claim lock is retired; claims come from the hub (§8 for web users).
 - The orchestrator adds a read-only token type for the hub (§5.3). LCA never receives any
   orchestrator token.
-- **One session at a time.** The orchestrator itself also refuses an autostream while nodes are
+- **One kind at a time.** The orchestrator itself also refuses an autostream while nodes are
   attached for the three-lane view, and the other way round, with `409 service_busy`.
+- **One autostream per channel and per node.** Up to three run at once, and each one starts,
+  fails and stops without touching the others. A second one on the same channel or node is
+  `409 service_busy`.
 - **Sessions outlive LCA.** A claim that ends stops nobody's broadcast: the session keeps
   running, and whoever claims the same resources next can control or stop it.
 - The existing code-based match flow (`/matches`) stays as it is and is not used by LCA.
@@ -641,7 +647,33 @@ else. That machine alone sends to Twitch. A Twitch stream key never leaves it an
 to a node.
 
 **Autostream.** One node joins by **tournament code** and spectates with the automatic
-camera. `192.168.1.20` passes its picture on to the claimed Twitch channel.
+camera. On `192.168.1.20` the channel's own OBS puts that picture in its scenes and sends the
+result to the claimed Twitch channel.
+
+**Scenes.** An autostream looks like a produced broadcast, with our own graphics, animations and
+transitions.
+
+- Each running autostream has its own OBS on `192.168.1.20`, with its own settings and stream
+  key. A crash of one does not reach another.
+- The scenes come from a **scene set**: an OBS scene collection with its images, videos, fonts
+  and transitions, made in normal OBS and imported on the server. Each channel uses one scene
+  set; several channels may use the same one. A set is checked at import, and one that names a
+  missing file, or needs something OBS on Linux does not have, is refused with the reason.
+- A scene set has these scenes, by name. `Game` holds a source named `Game feed`, which the
+  orchestrator points at the node's picture.
+
+  | Scene | Shown |
+  |---|---|
+  | `Starting` | from the start until the game is on the node's screen |
+  | `Game` | while the game runs |
+  | `Break` | between the maps of a series |
+  | `Ending` | after the last map, for 60 s, then the stream ends |
+  | `Technical` | when the node's picture is lost, until it is back |
+
+  Other scenes are allowed and are only shown by hand.
+- The scenes change by themselves, with the transitions set in the scene set. The producer can
+  show any scene with `solo_scene {"scene": "Break"}`. It stays until `{"scene": "auto"}`.
+- The state shows the current scene and whether it was chosen by hand.
 
 **Three-lane view.** Three nodes join through the **friends list**, because a tournament lobby
 has only four spectator slots and the producers need them.
@@ -759,8 +791,9 @@ Services: the holder's claim tokens expire within 60 s; web panels see it on the
 | D12 | Autostream also claims the node it runs on | No two sessions can fight over the same node |
 | D13 | A token acts on one Discord server, and tiers, testers and VoiceBots claims are stored per server | Some users are in both a test server and The Archives; access must never carry over |
 | D14 | Testers cannot reach overlays, AutoStream or POV nodes unless a superadmin allows it per person | Those are shared with real broadcasts |
-| D15 | Autostream and the three-lane view never run together, and only one autostream runs at a time | There are three nodes, and automation cannot tell when to cut to the lanes |
+| D15 | Autostream and the three-lane view never run together; up to three autostreams do (replaces "one autostream", 1.3.0) | There are three nodes: the three-lane view needs all of them, an autostream needs one |
 | D16 | Autostream and replays are granted per role or user, not part of `producer` | Automation goes to a small group: Staff now, a Production Manager role later |
 | D17 | Only `192.168.1.20` sends to Twitch and holds stream keys | One machine does the broadcast, and nothing depends on anyone's PC |
 | D18 | Lanes follow the producer's spectator clock | The producer's picture is what is on air, and the spectator delay varies |
 | D19 | The three-lane feed goes to the producer's OBS, not to Twitch | The producer decides when it is on air |
+| D20 | Each autostream has its own OBS on `192.168.1.20`, with scenes made in normal OBS | Our custom scenes, animations and transitions are made for OBS, and separate copies keep the streams independent |
