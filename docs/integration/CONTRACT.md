@@ -1,6 +1,6 @@
 # LCA integration contract
 
-**Status:** agreed (LeagueCastAssist#8). **Version:** 1.2.0.
+**Status:** agreed (LeagueCastAssist#8). **Version:** 1.2.1.
 
 This document is the single source of truth for how LeagueCastAssist (LCA), the LCA Hub,
 VoiceBots, the overlay relay and LeagueStream work together. Every integration issue is
@@ -399,7 +399,7 @@ access token's server; no other server's entry is ever included.
 (`svc_voicebots`, `svc_leaguestream`; §8).
 
 `GET /hub/resources/events` streams the same document as Server-Sent Events whenever it
-changes (and every 15 s as a keep-alive). LCA and the web panels use it to show changes
+changes (and every 2 s as a keep-alive, so a service can tell its copy is at most 5 s old). LCA and the web panels use it to show changes
 within 5 s.
 
 ### 6.3 Create — `POST /hub/claims` (access token, `hub:claim`)
