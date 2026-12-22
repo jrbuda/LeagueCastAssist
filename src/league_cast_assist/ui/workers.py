@@ -10,7 +10,7 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 from league_cast_assist.config import AppSettings
 from league_cast_assist.data.asset_resolver import AssetResolver
-from league_cast_assist.data.controller import AppController
+from league_cast_assist.data.controller import AppController, LiveDataCallback
 from league_cast_assist.data.simulation import simulated_match_state
 from league_cast_assist.data.static_data import StaticDataService
 from league_cast_assist.models import MatchState
@@ -28,9 +28,12 @@ class DataWorker(QObject):
     failed = Signal(str)
     finished = Signal()
 
-    def __init__(self, settings: AppSettings) -> None:
+    def __init__(
+        self, settings: AppSettings, live_data_callback: LiveDataCallback | None = None
+    ) -> None:
         super().__init__()
         self._settings = settings
+        self._live_data_callback = live_data_callback  # called in this worker's thread
         self._controller: AppController | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._wake_event: asyncio.Event | None = None
@@ -74,6 +77,7 @@ class DataWorker(QObject):
             state_callback=self._emit_state,
             status_callback=self.status_updated.emit,
             patch_update_callback=self.patch_update_available.emit,
+            live_data_callback=self._live_data_callback,
         )
         try:
             await self._controller.run(self._wake_event)
@@ -95,9 +99,11 @@ class DataWorker(QObject):
             self._wake_event.set()
 
 
-def start_data_worker(settings: AppSettings) -> tuple[QThread, DataWorker]:
+def start_data_worker(
+    settings: AppSettings, live_data_callback: LiveDataCallback | None = None
+) -> tuple[QThread, DataWorker]:
     thread = QThread()
-    worker = DataWorker(settings)
+    worker = DataWorker(settings, live_data_callback)
     worker.moveToThread(thread)
     thread.started.connect(worker.run)
     worker.finished.connect(thread.quit)

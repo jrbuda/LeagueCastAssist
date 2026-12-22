@@ -24,8 +24,10 @@ from PySide6.QtWidgets import (
 from league_cast_assist.hub.claims import ENDED, RENEW_FAILING, ClaimSession
 from league_cast_assist.hub.errors import HubError
 from league_cast_assist.hub.resources import ResourceWatcher
+from league_cast_assist.overlay.publisher import LiveGame, OverlayPublisher
 from league_cast_assist.ui.admin_page import AdminPage, is_admin
 from league_cast_assist.ui.hub_session import HubCall, HubSession
+from league_cast_assist.ui.overlay_page import OverlayPage
 from league_cast_assist.ui.voicebots_page import VoiceBotsPage
 
 LOGGER = logging.getLogger(__name__)
@@ -57,6 +59,7 @@ class ControlPage(QWidget):
 
     _claim_changed = Signal()
     _doc_arrived = Signal(object)
+    _published = Signal()
 
     def __init__(
         self,
@@ -93,6 +96,13 @@ class ControlPage(QWidget):
         self.tabs.addTab(self._build_claim_tab(), "Claim")
         self.voicebots_page = VoiceBotsPage(hub, self.claim_session, live_game)
         self.tabs.addTab(self.voicebots_page, "VoiceBots")
+        self.live_game_data = LiveGame()
+        self._publisher = OverlayPublisher(
+            self.claim_session, self.live_game_data, on_change=self._published.emit
+        )
+        self.overlay_page = OverlayPage(self._publisher)
+        self._published.connect(self.overlay_page.render_all)
+        self.tabs.addTab(self.overlay_page, "Overlay")
         self.admin_page = AdminPage(hub)
         self.tabs.addTab(self.admin_page, "Admin")
         self.tabs.currentChanged.connect(self._on_sub_tab)
@@ -167,6 +177,7 @@ class ControlPage(QWidget):
     def shutdown(self) -> None:
         """App exit: give the claim up, waiting at most 3 s (contract §6.6)."""
         self._watcher.stop()
+        self._publisher.close()
         self.claim_session.release_within(3)
         self.claim_session.close()
 
@@ -186,7 +197,11 @@ class ControlPage(QWidget):
 
         self.voicebots_page.on_hub_changed()
         admin = signed_in and is_admin(self._hub)
-        for page, visible in ((self.voicebots_page, signed_in), (self.admin_page, admin)):
+        for page, visible in (
+            (self.voicebots_page, signed_in),
+            (self.overlay_page, signed_in),
+            (self.admin_page, admin),
+        ):
             index = self.tabs.indexOf(page)
             if not visible and self.tabs.currentIndex() == index:
                 self.tabs.setCurrentIndex(0)
@@ -221,6 +236,7 @@ class ControlPage(QWidget):
             self._hub.claim_held = session.live
             self._hub.changed.emit()  # the Settings server choice follows the claim
         self.voicebots_page.render_all()
+        self.overlay_page.render_all()
         self._render()
 
     # ── actions ────────────────────────────────────────────────────────────

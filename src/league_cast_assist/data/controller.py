@@ -24,6 +24,7 @@ LOGGER = logging.getLogger(__name__)
 StateCallback = Callable[[MatchState], None]
 StatusCallback = Callable[[str], None]
 PatchUpdateCallback = Callable[[str, str], None]
+LiveDataCallback = Callable[[dict[str, Any]], None]
 
 
 @dataclass
@@ -42,11 +43,13 @@ class AppController:
         state_callback: StateCallback,
         status_callback: StatusCallback,
         patch_update_callback: PatchUpdateCallback | None = None,
+        live_data_callback: LiveDataCallback | None = None,
     ) -> None:
         self._settings = settings
         self._state_callback = state_callback
         self._status_callback = status_callback
         self._patch_update_callback = patch_update_callback
+        self._live_data_callback = live_data_callback
         self._client_discovery = ClientDiscovery()
         self._live_client = LiveClient()
         self._asset_resolver = AssetResolver(
@@ -227,6 +230,8 @@ class AppController:
         if isinstance(payload, dict):
             result.live_connected = True
             self._has_live_state = True
+            if self._live_data_callback is not None:
+                self._live_data_callback(payload)
             try:
                 await self._reducer.apply_live_client_data(payload)
             except Exception:
