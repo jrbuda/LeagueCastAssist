@@ -1,6 +1,6 @@
 # LCA integration contract
 
-**Status:** agreed (LeagueCastAssist#8). **Version:** 1.4.0.
+**Status:** agreed (LeagueCastAssist#8). **Version:** 1.5.0.
 
 This document is the single source of truth for how LeagueCastAssist (LCA), the LCA Hub,
 VoiceBots, the overlay relay and LeagueStream work together. Every integration issue is
@@ -624,7 +624,7 @@ routes (§3.5).
 | Control action | Needs in the claim | Scope |
 |---|---|---|
 | `solo_start` | `autostream:<channel>` and `pov-node:<node>` | `leaguestream:solo` |
-| `solo_stop`, `solo_scene` | `autostream:<channel>` | `leaguestream:solo` |
+| `solo_stop`, `solo_scene`, `solo_teams` | `autostream:<channel>` | `leaguestream:solo` |
 | `friends_request` | every named `pov-node:<node>` | `leaguestream:pov` |
 | `nodes_attach`, `nodes_detach` | `threeview` and every named `pov-node:<node>` | `leaguestream:pov` |
 | `view_start`, `view_stop`, `view_players`, `view_sync`, `clock` | `threeview` | `leaguestream:pov` |
@@ -659,21 +659,39 @@ transitions.
   and transitions, made in normal OBS and imported on the server. Each channel uses one scene
   set; several channels may use the same one. A set is checked at import, and one that names a
   missing file, or needs something OBS on Linux does not have, is refused with the reason.
-- A scene set has these scenes, by name. `Game` holds a source named `Game feed`, which the
-  orchestrator points at the node's picture.
+- The stream goes live with `Starting` when the autostream starts, and waits up to 90 minutes
+  for each game.
+- A scene set has these scenes, by name.
 
   | Scene | Shown |
   |---|---|
-  | `Starting` | from the start until the game is on the node's screen |
+  | `Starting` | from the start of the stream |
+  | `Draft` | when the producer shows it, until champion select starts |
+  | `Waiting` | from champion select until the game is on the node's screen |
   | `Game` | while the game runs |
-  | `Break` | between the maps of a series |
+  | `Break` | after a game, until the producer shows `Draft` or champion select starts |
   | `Ending` | after the last map, for 60 s, then the stream ends |
-  | `Technical` | when the node's picture is lost, until it is back |
+  | `Technical` | when the node's picture is lost during the game, until it is back |
 
   Other scenes are allowed and are only shown by hand.
 - The scenes change by themselves, with the transitions set in the scene set. The producer can
-  show any scene with `solo_scene {"scene": "Break"}`. It stays until `{"scene": "auto"}`.
-- The state shows the current scene and whether it was chosen by hand.
+  show any scene with `solo_scene {"scene": "Break"}`. It stays until `{"scene": "auto"}`,
+  except `Draft`, which gives way by itself when champion select or the game starts.
+- The state shows the current scene, the scenes of the set, and whether the scene was chosen by
+  hand.
+- **Teams.** `solo_teams {"best_of": 3, "blue": {"name", "logo", "score"}, "red": {…}}` fills in
+  the scenes and can be sent at any time. `best_of` is 1, 3 or 5; `score` is 0 to 3; `logo` is
+  one of the logos the state lists, or `null`. Teams that change sides are sent again, swapped.
+  Later the names, logos and scores come from The Archives' website by themselves.
+- **Sources with these names** are filled in, in any scene, and may be left out: `Game feed`
+  (the node's picture), `Draft page`, `Blue name`, `Red name`, `Blue score`, `Red score`,
+  `Blue logo`, `Red logo`, `Best of 3`, `Best of 5` (the one that fits is shown), `Music` and
+  `Music title`. `Game` must have `Game feed`.
+- **Draft page.** Each channel has its own drafter.lol stream page. The teams' draft is linked
+  to it on that website. Its address is stored with the channel like a stream key: never in a
+  log, a state or a commit.
+- **Music** is played from the tracks copied to `192.168.1.20`, in random order, in the scenes
+  that hold `Music`. Without tracks those scenes are silent.
 
 **Three-lane view.** Three nodes join through the **friends list**, because a tournament lobby
 has only four spectator slots and the producers need them.
@@ -797,3 +815,4 @@ Services: the holder's claim tokens expire within 60 s; web panels see it on the
 | D18 | Lanes follow the producer's spectator clock | The producer's picture is what is on air, and the spectator delay varies |
 | D19 | The three-lane feed goes to the producer's OBS, not to Twitch | The producer decides when it is on air |
 | D20 | Each autostream has its own OBS on `192.168.1.20`, with scenes made in normal OBS | Our custom scenes, animations and transitions are made for OBS, and separate copies keep the streams independent |
+| D21 | An autostream follows the flow of a normal cast: starting, draft, waiting, game, break | Viewers see the broadcast they know. The draft happens on a website the nodes cannot see, so the producer shows it |
