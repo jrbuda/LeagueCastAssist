@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import threading
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -41,7 +42,7 @@ from league_cast_assist.hub.client import HubClient
 from league_cast_assist.hub.errors import UNREACHABLE, HubError
 from league_cast_assist.hub.resources import ResourceWatcher, parse_sse
 from league_cast_assist.hub.token_store import TokenStore
-from league_cast_assist.ui.control_page import ControlPage, conflict_text
+from league_cast_assist.ui.control_page import NEEDS, ControlPage, conflict_text
 from league_cast_assist.ui.hub_session import HubSession
 
 CHANNEL = "thearchiveslol"
@@ -310,6 +311,7 @@ def doc(*entries: dict, stale: bool = False) -> dict:
 
 @pytest.fixture
 def page(qapp, client, fake, clock) -> ControlPage:  # noqa: ANN001
+    client.user = replace(client.user, scopes=tuple(NEEDS.values()))
     session = HubSession(client)
     control = ControlPage(session)
     control.claim_session.close()
@@ -363,6 +365,83 @@ def test_only_one_of_autostream_and_three_lanes_is_ticked(page, fake) -> None:  
     page._channel.setCurrentText("thearchiveslol2")
     box(page, "autostream:thearchiveslol2").setChecked(True)
     assert page._ticked == {"autostream:thearchiveslol2"}
+
+
+def nodes(**changed: dict) -> list[dict]:
+    """Three free nodes, except for what is given."""
+    free = {"available": True, "held_by": None}
+    return [{"id": f"pov-node:node{n}", **free, **changed.get(f"node{n}", {})} for n in (1, 2, 3)]
+
+
+def ticked_nodes(page: ControlPage) -> list[str]:
+    return [rid[-5:] for rid in page._boxes if rid[:4] == "pov-" and box(page, rid).isChecked()]
+
+
+def test_a_mode_picks_its_nodes(page) -> None:  # noqa: ANN001
+    page._on_doc(doc(*nodes()))
+    auto, lanes = box(page, f"autostream:{CHANNEL}"), box(page, "threeview")
+    assert ticked_nodes(page) == [] and "picked for you" in page._node_note.text()
+    lanes.setChecked(True)
+    assert ticked_nodes(page) == ["node1", "node2", "node3"]
+    assert page._node_note.text() == "Picked for Three-lane view."
+    auto.setChecked(True)  # needs only one
+    assert ticked_nodes(page) == ["node1"]
+    lanes.setChecked(True)
+    lanes.setChecked(False)  # its nodes are not kept from others
+    assert ticked_nodes(page) == [] and page._ticked == set()
+    box(page, "pov-node:node3").setChecked(True)
+    auto.setChecked(True)  # the one that was chosen by hand stays
+    assert ticked_nodes(page) == ["node3"]
+
+
+def test_picked_nodes_can_be_changed_by_hand(page) -> None:  # noqa: ANN001
+    page._on_doc(doc(*nodes()))
+    box(page, "threeview").setChecked(True)
+    box(page, "pov-node:node2").setChecked(False)
+    assert ticked_nodes(page) == ["node1", "node3"]
+    assert page._node_note.text() == "Three-lane view needs 3 nodes, and 2 are ticked."
+    page._on_doc(doc(*nodes()))  # the next status does not tick it again
+    assert ticked_nodes(page) == ["node1", "node3"]
+    box(page, f"autostream:{CHANNEL}").setChecked(True)
+    box(page, "pov-node:node2").setChecked(True)
+    assert "uses only 1" in page._node_note.text()
+
+
+def test_nodes_that_cannot_be_used_are_not_picked(page) -> None:  # noqa: ANN001
+    held_by = {"claim_id": "clm_x", "name": "Ana", "channel": "thearchiveslol2"}
+    page._on_doc(doc(*nodes(node1={"held_by": held_by}, node2={"available": False})))
+    box(page, f"autostream:{CHANNEL}").setChecked(True)
+    assert ticked_nodes(page) == ["node3"]
+    box(page, "threeview").setChecked(True)
+    assert page._ticked == {"threeview", "pov-node:node3"}
+    text = "Three-lane view needs 3 nodes, and 1 is ticked. Only 1 can be used now."
+    assert page._node_note.text() == text
+    assert "held by Ana" in box(page, "pov-node:node1").text()
+
+
+def test_what_the_user_may_not_claim_says_so(page) -> None:  # noqa: ANN001
+    user = page._hub.client.user
+    page._hub.client.user = replace(user, scopes=("voicebots:start", "overlay:publish"))
+    page._on_doc(doc(*nodes()))
+    why = "(ask an admin for permission)"
+    assert box(page, "threeview").text() == f"Three-lane view {why}"
+    assert box(page, f"autostream:{CHANNEL}").text() == f"AutoStream {why}"
+    assert not any(box(page, f"pov-node:node{n}").isEnabled() for n in (1, 2, 3))
+    assert box(page, "voicebots").isEnabled() and box(page, "voicebots").text() == "VoiceBots"
+
+
+def test_the_claim_tab_says_what_comes_next(qapp, page) -> None:  # noqa: ANN001
+    page._on_doc(doc(*nodes()))
+    assert page._next.isHidden()
+    claimed = ["threeview", *(n["id"] for n in nodes())]
+    page.claim_session.create(CHANNEL, claimed)
+    qapp.processEvents()
+    assert page._next.text() == "Claimed. Next: open the Three-lane view tab above."
+    box(page, "voicebots").setChecked(True)
+    assert page._next.text() == "Not saved yet: press Save changes."
+    page.claim_session.change(["voicebots"], [])
+    qapp.processEvents()
+    assert page._next.text() == "Claimed. Next: open the VoiceBots or Three-lane view tab above."
 
 
 def test_a_held_mode_blocks_the_other_box(page) -> None:  # noqa: ANN001

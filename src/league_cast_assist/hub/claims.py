@@ -29,6 +29,17 @@ def needs_machines(resource: str) -> bool:
     return resource.split(":", 1)[0] in ("autostream", "threeview", "pov-node")
 
 
+def resource_label(resource: str) -> str:
+    """What people call it."""
+    kind, _, name = resource.partition(":")
+    return {
+        "voicebots": "VoiceBots",
+        "overlay": "Overlay",
+        "autostream": "AutoStream",
+        "threeview": "Three-lane view",
+    }.get(kind, name)
+
+
 class ClaimSession:
     """One claim at a time. ``on_change`` is called, from any thread, after every change."""
 

@@ -11,7 +11,7 @@ BENEFITS = (
     "Claim a Twitch channel, so nobody else changes it while you produce",
     "Start, stop and mute the VoiceBots",
     "Run the stream overlay and AutoStream",
-    "Switch the Multi-POV PCs",
+    "Show three players' screens at once",
 )
 
 
@@ -31,7 +31,7 @@ class SignInPrompt(QDialog):
         layout.addWidget(benefits)
         note = QLabel(
             "What you can use depends on your roles in The Archives. Music and the "
-            "Telestrator work without signing in. You can sign in later from Settings → Hub."
+            "Telestrator work without signing in. You can sign in later from Settings → Account."
         )
         note.setObjectName("Muted")
         note.setWordWrap(True)

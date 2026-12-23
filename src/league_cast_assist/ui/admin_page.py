@@ -26,15 +26,21 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from league_cast_assist.hub.claims import resource_label
+from league_cast_assist.ui.hints import muted
 from league_cast_assist.ui.hub_session import HubCall, HubSession
 from league_cast_assist.ui.power import clock_text, overview
 
 TIERS = ("viewer", "producer", "admin")  # "none" is the same as no row: use Remove
-SHARED = "Can use live overlays, AutoStream and POV PCs"
+SHARED = "Can use live overlays, AutoStream and nodes"
 GRANTS = (("leaguestream:solo", "AutoStream"), ("leaguestream:replay", "Instant replays"))
 NOT_MEMBER = "not in this server"
 HOLD_HOURS = (1, 2, 4, 8, 12, 24)
 REASON_MIN, REASON_MAX = 3, 200
+FIND_ID = (
+    "In Discord: Settings → Advanced → Developer Mode on. "
+    "Then right-click the person and choose Copy User ID."
+)
 
 
 def is_admin(hub: HubSession) -> bool:
@@ -107,10 +113,16 @@ class AdminPage(QWidget):
         return combo
 
     def _build_tiers(self) -> QGroupBox:
-        box = QGroupBox("Tiers in The Archives")
+        box = QGroupBox("Who may do what in The Archives")
         layout = QVBoxLayout(box)
+        layout.addWidget(
+            muted(
+                "viewer: can look. producer: can also claim and control. admin: can also use "
+                "this page. Anyone without a tier has no access."
+            )
+        )
 
-        layout.addWidget(QLabel("Roles"))
+        layout.addWidget(QLabel("By Discord role"))
         self.roles_table = _table(["Role", "Tier"])
         layout.addWidget(self.roles_table)
         row = QHBoxLayout()
@@ -126,12 +138,13 @@ class AdminPage(QWidget):
         row.addStretch(1)
         layout.addLayout(row)
 
-        layout.addWidget(QLabel("Users (a user's own tier overrides their roles)"))
+        layout.addWidget(QLabel("By person (this counts instead of their roles)"))
         self.users_table = _table(["Name", "Discord id", "Tier"])
         layout.addWidget(self.users_table)
         row = QHBoxLayout()
         self._user_id = QLineEdit()
         self._user_id.setPlaceholderText("Discord id")
+        self._user_id.setToolTip(FIND_ID)
         self._user_id.setMinimumWidth(180)  # a whole id fits
         self._user_tier = self._tier_combo()
         self._add_user = QPushButton("Add user")
@@ -145,8 +158,11 @@ class AdminPage(QWidget):
         return box
 
     def _build_grants(self) -> QGroupBox:
-        box = QGroupBox("Grants in The Archives (for producers; admins already have these)")
+        box = QGroupBox("Extra permissions in The Archives")
         layout = QVBoxLayout(box)
+        layout.addWidget(
+            muted("A producer can use these only when you give them here. Admins always can.")
+        )
         self.grants_table = _table(["Role or user", "Discord id", "May use"])
         layout.addWidget(self.grants_table)
         row = QHBoxLayout()
@@ -162,6 +178,7 @@ class AdminPage(QWidget):
         self._set_role_grant.clicked.connect(self._set_role_grant_clicked)
         self._grant_user = QLineEdit()
         self._grant_user.setPlaceholderText("Discord id")
+        self._grant_user.setToolTip(FIND_ID)
         self._grant_user.setMinimumWidth(180)  # a whole id fits
         self._set_user_grant = QPushButton("Set for user")
         self._set_user_grant.clicked.connect(self._set_user_grant_clicked)
@@ -177,12 +194,16 @@ class AdminPage(QWidget):
         return box
 
     def _build_claims(self) -> QGroupBox:
-        box = QGroupBox("Live claims")
+        box = QGroupBox("Claimed now")
         layout = QVBoxLayout(box)
-        self.claims_table = _table(["Holder", "Channel", "Resources", "Via", "Expires"])
+        self.claims_table = _table(["Who", "Channel", "What", "From", "Ends"])
+        self.claims_table.horizontalHeaderItem(4).setToolTip(
+            "Starts again at 90 s every time the app reports in, so it only ends when it stops"
+        )
         layout.addWidget(self.claims_table)
         row = QHBoxLayout()
         self._force = QPushButton("Force release")
+        self._force.setToolTip("Takes the claim away from the person in the selected row")
         self._force.clicked.connect(self._force_clicked)
         self._refresh = QPushButton("Refresh")
         self._refresh.clicked.connect(self.refresh)
@@ -207,7 +228,7 @@ class AdminPage(QWidget):
             self._hold_hours.addItem(f"{hours} hour{'s' if hours > 1 else ''}", hours)
         self._hold = QPushButton("Switch on and keep on")
         self._hold.clicked.connect(lambda: self._hold_for(self._hold_hours.currentData()))
-        self._unhold = QPushButton("End")
+        self._unhold = QPushButton("Stop keeping on")
         self._unhold.clicked.connect(lambda: self._hold_for(0))
         for widget in (self._hold_hours, self._hold, self._unhold):
             row.addWidget(widget)
@@ -229,7 +250,7 @@ class AdminPage(QWidget):
         )
 
     def _build_testers(self) -> QGroupBox:
-        box = QGroupBox("Testers (test servers, superadmins only)")
+        box = QGroupBox("Testers on the test servers (superadmins only)")
         layout = QVBoxLayout(box)
         self._tester_server = QComboBox()
         self._tester_server.currentIndexChanged.connect(lambda _i: self._fill_testers())
@@ -240,6 +261,7 @@ class AdminPage(QWidget):
         row = QHBoxLayout()
         self._tester_id = QLineEdit()
         self._tester_id.setPlaceholderText("Discord id")
+        self._tester_id.setToolTip(FIND_ID)
         self._tester_id.setMinimumWidth(180)  # a whole id fits
         self._add_tester = QPushButton("Add tester")
         self._add_tester.clicked.connect(self._add_tester_clicked)
@@ -390,8 +412,8 @@ class AdminPage(QWidget):
             cells = [
                 _cell(claim.get("name", ""), claim["id"]),
                 _cell(claim.get("channel", "")),
-                _cell(", ".join(claim.get("resources", []))),
-                _cell(claim.get("via", "")),
+                _cell(", ".join(map(resource_label, claim.get("resources", [])))),
+                _cell("LCA" if claim.get("via") == "lca" else "web page"),
                 _cell(f"in {left} s"),
             ]
             for column, item in enumerate(cells):

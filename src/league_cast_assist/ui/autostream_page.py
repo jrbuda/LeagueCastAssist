@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from league_cast_assist.hub.claims import ClaimSession
 from league_cast_assist.hub.errors import HubError
 from league_cast_assist.hub.leaguestream import LeagueStreamClient
+from league_cast_assist.ui.hints import TODO, muted
 from league_cast_assist.ui.hub_session import HubCall, HubSession
 
 POLL_MS = 5000
@@ -141,6 +142,8 @@ class TeamsBox(QGroupBox):
         self.swap = QPushButton("Swap sides")
         self.swap.clicked.connect(lambda _checked=False: self._swap())
         self.send = QPushButton("Show teams")
+        self.send.setToolTip("Puts these names, logos and scores on the stream")
+        self.swap.setToolTip("Swaps blue and red here. Press Show teams to put it on the stream.")
         self.send.clicked.connect(lambda _checked=False: send(self.value()))
         for widget in (self.best_of, self.swap, self.send):
             buttons.addWidget(widget)
@@ -231,8 +234,14 @@ class AutoStreamPage(QWidget):
         scroll.setWidget(body)
         layout = QVBoxLayout(body)
 
+        layout.addWidget(
+            muted(
+                "A node joins the match as a spectator and streams it to Twitch by itself, "
+                "with its own scenes. Your own OBS is not needed."
+            )
+        )
         self.hint = _plain()
-        self.hint.setObjectName("Muted")
+        self.hint.setStyleSheet(TODO)
         layout.addWidget(self.hint)
         self.error = _plain()
         self.error.setStyleSheet(ERROR)
@@ -257,9 +266,9 @@ class AutoStreamPage(QWidget):
         box = QGroupBox("Status")
         form = QFormLayout(box)
         self.streams, self.nodes, self.paths = _plain(), _plain(), _plain()
-        form.addRow("Autostreams", self.streams)
+        form.addRow("Running now", self.streams)
         form.addRow("Nodes", self.nodes)
-        form.addRow("Media server", self.paths)
+        form.addRow("Incoming video", self.paths)
         return box
 
     def _build_start(self) -> QGroupBox:
@@ -267,7 +276,7 @@ class AutoStreamPage(QWidget):
         form = QFormLayout(box)
         self.channel = _plain()
         self.code = QLineEdit()
-        self.code.setPlaceholderText("Tournament code")
+        self.code.setPlaceholderText("The code the players use to join the lobby")
         self.node = _Picker()
         self.node.setMinimumContentsLength(16)
         self.maps = _Number()
@@ -276,19 +285,29 @@ class AutoStreamPage(QWidget):
         self.title.setMaxLength(MAX_TITLE)
         self.title.setPlaceholderText("Optional")
         form.addRow("Twitch channel", self.channel)
-        form.addRow("Code", self.code)
+        form.addRow("Tournament code", self.code)
         form.addRow("Node", self.node)
-        form.addRow("Maps", self.maps)
+        self.maps.setToolTip(
+            "How many games to stream. After the last one the stream ends by itself."
+        )
+        self.node.setToolTip("The PC that watches the match. Your claim decides the choice.")
+        form.addRow("Games to stream", self.maps)
         form.addRow("Stream title", self.title)
         self.start = QPushButton("Start autostream")
-        self.start.setToolTip("Goes live on Twitch at once, with the Starting scene")
         self.start.clicked.connect(lambda _checked=False: self._start_clicked())
         form.addRow("", self.start)
+        form.addRow("", muted("This goes live on Twitch right away, with the Starting scene."))
         return box
 
     def _build_control(self) -> QGroupBox:
         box = QGroupBox("Scenes")
         layout = QVBoxLayout(box)
+        layout.addWidget(
+            muted(
+                "The scenes change by themselves. Press one to show it by hand, and Auto to "
+                "let them change by themselves again."
+            )
+        )
         self._scene_grid = QGridLayout()
         layout.addLayout(self._scene_grid)
         self.scenes: dict[str, QPushButton] = {}
@@ -463,7 +482,10 @@ class AutoStreamPage(QWidget):
                 "An admin gives it on the Admin tab."
             )
         else:
-            self.hint.setText("Claim AutoStream and a node on the Claim tab to start one.")
+            self.hint.setText(
+                "To use this, tick AutoStream on the Claim tab first. "
+                "A node is picked for you."
+            )
         self.hint.setVisible(not allowed)
         text = "\n".join(dict.fromkeys(e for e in self._errors.values() if e))
         self.error.setText(text)

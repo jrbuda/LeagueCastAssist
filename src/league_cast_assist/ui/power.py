@@ -46,7 +46,7 @@ def label(machine: dict[str, Any]) -> str:
     return SERVER if name.replace(".", "").isdigit() else name
 
 
-def _names(found: list[str]) -> str:
+def and_list(found: list[str]) -> str:
     return found[0] if len(found) == 1 else f"{', '.join(found[:-1])} and {found[-1]}"
 
 
@@ -64,13 +64,13 @@ def claim_status(doc: dict[str, Any] | None, resources: Iterable[str]) -> tuple[
     lines = []
     if failed := by_state.get("failed"):
         lines.append(
-            f"Does not start: {_names(failed)}. LCA keeps trying while you hold the claim. "
+            f"Does not start: {and_list(failed)}. LCA keeps trying while you hold the claim. "
             "If it stays like this, somebody has to look at the machine."
         )
     if starting := by_state.get("starting"):
-        lines.append(f"Starting up: {_names(starting)}. This takes a few minutes.")
+        lines.append(f"Starting up: {and_list(starting)}. This takes a few minutes.")
     if stopping := by_state.get("stopping"):
-        lines.append(f"Switching off: {_names(stopping)}. It starts again right after that.")
+        lines.append(f"Switching off: {and_list(stopping)}. It starts again right after that.")
     return "\n".join(lines), bool(failed)
 
 

@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
 from league_cast_assist.hub.clock_sync import SpectatorClock, format_clock, parse_clock
+from league_cast_assist.ui.hints import muted
 
 NO_GAME = "No spectator game running"
 YELLOW = "background:#5c4b00;color:#fff3c4;padding:6px;border-radius:4px;"
@@ -27,23 +28,29 @@ class ClockSyncBox(QGroupBox):
         self._busy = False
 
         layout = QVBoxLayout(self)
+        layout.addWidget(
+            muted(
+                "Finds the voice delay for you: type the clock of the players' live game. "
+                "LCA reads the clock of your spectator game by itself."
+            )
+        )
         row = QHBoxLayout()
         self.live = QLineEdit()
         self.live.setPlaceholderText("12:34")
         self.live.setMaximumWidth(90)
         self.live.setToolTip(
-            "Type a time the live game is about to reach, and press Send when it does.\n"
+            "Type a time the live game is about to reach, and press the button when it does.\n"
             "Not while the live game is paused: wait until both games run again."
         )
         self.live.returnPressed.connect(self._send_clicked)
         self.spectator = QLabel()
-        self.send = QPushButton("Send")
-        self.send.setToolTip("Sets the delay of every relay to the difference")
+        self.send = QPushButton("Set delay from clocks")
+        self.send.setToolTip("Uses the difference between the two clocks as the voice delay")
         self.send.clicked.connect(self._send_clicked)
         self.clear = QPushButton("Clear")
         self.clear.setToolTip("Forget the clocks. The delay stays as it is")
         self.clear.clicked.connect(lambda _checked=False: clear())
-        row.addWidget(QLabel("Live game"))
+        row.addWidget(QLabel("Live game clock"))
         row.addWidget(self.live)
         row.addWidget(self.spectator)
         row.addWidget(self.send)

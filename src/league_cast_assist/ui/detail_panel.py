@@ -30,7 +30,7 @@ class DetailPanel(QFrame):
         header_text.setSpacing(1)
         self._title = QLabel("Select an ability or item")
         self._title.setObjectName("DetailTitle")
-        self._subtitle = QLabel("Click an ability or item to inspect details.")
+        self._subtitle = QLabel("Click one above, and what it does shows here.")
         self._subtitle.setObjectName("Muted")
         header_text.addWidget(self._title)
         header_text.addWidget(self._subtitle)
@@ -122,7 +122,7 @@ class DetailPanel(QFrame):
     def _set_icon(self, source: str | None) -> None:
         self._current_icon = source
         self._icon.clear()
-        self._icon.setText("No icon")
+        self._icon.setText("–")
         if not source:
             return
 
