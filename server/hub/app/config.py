@@ -71,6 +71,13 @@ class Settings:
         default_factory=lambda: _str("HUB_ORCHESTRATOR_READ_TOKEN", ""), repr=False
     )
 
+    # -- Switching the machines on and off (contract §11.6): off, watch or on.
+    power_mode: str = field(default_factory=lambda: _str("HUB_POWER_MODE", "off").lower())
+    orchestrator_power_token: str = field(
+        default_factory=lambda: _str("HUB_ORCHESTRATOR_POWER_TOKEN", ""), repr=False
+    )
+    orchestrator_mac: str = field(default_factory=lambda: _str("HUB_ORCHESTRATOR_MAC", ""))
+
     @property
     def test_servers(self) -> tuple[str, ...]:
         """``test_guilds`` without repeats. The Archives is never a test server."""

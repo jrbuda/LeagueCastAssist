@@ -34,12 +34,14 @@ class NodeList:
         http: httpx.Client,
         clock: Callable[[], float],
         on_change: Callable[[], None] = lambda: None,
+        may_be_off: Callable[[], bool] = lambda: False,
     ) -> None:
         self.db = db
         self.settings = settings
         self.http = http
         self.clock = clock
         self.on_change = on_change
+        self.may_be_off = may_be_off  # the hub itself keeps the machine off (§11.6)
 
     def _fetch(self) -> set[str]:
         response = self.http.get(
@@ -70,6 +72,8 @@ class NodeList:
             self._store(names)
 
     def _failed(self, why: str) -> None:
+        if self.may_be_off():
+            return
         with self.db.lock:
             first = self.db.conn.execute(
                 "INSERT OR IGNORE INTO meta(key, value) VALUES('nodes_stale_since', ?)",

@@ -15,6 +15,7 @@ Routes, all under ``/hub`` (Apache forwards the prefix unchanged)::
     GET /hub/resources/events        the same document as Server-Sent Events
     POST /hub/claims                 create a claim (contract §6.3)
     POST /hub/claims/{id}/renew      renew, fresh claim tokens (contract §6.4)
+    POST /hub/claims/{id}/still-here the nodes are still needed (contract §6.4)
     PATCH /hub/claims/{id}           add or remove resources (contract §6.5)
     DELETE /hub/claims/{id}          release (contract §6.6)
     POST /hub/claims/{id}/force-release   admin only (contract §6.7)
@@ -52,6 +53,7 @@ from .gate import Gate
 from .grants import GrantStore
 from .keys import KeyStore
 from .nodes import POLL_TIMEOUT, NodeList
+from .power import HTTP_TIMEOUT, Power, answers, send_wake
 from .ratelimit import RateLimiter
 from .services import ServiceStore
 from .testers import TesterStore
@@ -97,6 +99,8 @@ def create_app(
     clock: Callable[[], float] = time.time,
     discord_transport: httpx.BaseTransport | None = None,
     orchestrator_transport: httpx.BaseTransport | None = None,
+    wake: Callable[[str], None] = send_wake,
+    probe: Callable[[str], bool] = answers,
 ) -> FastAPI:
     """Build the app. The transports replace the network in tests."""
     settings = settings or Settings()
@@ -114,12 +118,25 @@ def create_app(
     claim_store = ClaimStore(database, settings, audit_log, clock)
     services = ServiceStore(database, clock)
     feed = ResourceFeed(claim_store.resources_doc)
-    claim_store.on_change = feed.poke
     # On the LAN: never through a proxy from the environment.
     orchestrator_http = httpx.Client(
         timeout=POLL_TIMEOUT, transport=orchestrator_transport, trust_env=False
     )
-    nodes = NodeList(database, settings, orchestrator_http, clock, feed.poke)
+    power_http = httpx.Client(
+        timeout=HTTP_TIMEOUT, transport=orchestrator_transport, trust_env=False
+    )
+    power = Power(
+        database, settings, claim_store, audit_log, power_http, clock, feed.poke,
+        wake=wake, probe=probe,
+    )  # fmt: skip
+    claim_store.power_doc = power.doc
+
+    def claims_changed() -> None:
+        feed.poke()
+        power.poke()
+
+    claim_store.on_change = claims_changed
+    nodes = NodeList(database, settings, orchestrator_http, clock, feed.poke, power.box_may_be_off)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -141,15 +158,19 @@ def create_app(
             pruner = asyncio.create_task(_prune_daily(audit_log))
             feeder = asyncio.create_task(feed.run())
             node_poller = asyncio.create_task(nodes.run())
+            power_task = asyncio.create_task(power.run())
             log.info("hub %s started", __version__)
             try:
                 yield
             finally:
                 # Let the feed finish its current refresh before the database closes.
                 feed.stop()
+                power.stop()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(power_task), timeout=2)
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(asyncio.shield(feeder), timeout=5)
-                for task in (pruner, node_poller, feeder):
+                for task in (pruner, node_poller, power_task, feeder):
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await task
@@ -157,6 +178,7 @@ def create_app(
             database.close()
             http.close()
             orchestrator_http.close()
+            power_http.close()
             log.removeHandler(handler)
             handler.close()
 
@@ -180,6 +202,7 @@ def create_app(
     app.state.claims = claim_store
     app.state.feed = feed
     app.state.nodes = nodes
+    app.state.power = power
     app.state.services = services
     errors.install(app)
 
@@ -250,6 +273,7 @@ def create_app(
             settings=settings,
             testers=testers,
             claims=claim_store,
+            power=power,
             tokens=tokens,
             directory=directory,
             audit_log=audit_log,
