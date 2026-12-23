@@ -77,7 +77,7 @@ class LeagueStreamClient:
         """The stitched feed (``program``) and ``authorization``, which is a secret."""
         feed = self._read("/api/feed")
         program, secret = feed.get("program"), feed.get("authorization")
-        if not isinstance(program, dict) or not program.get("hls_url") or not secret:
+        if not isinstance(program, dict) or not program.get("whep_url") or not secret:
             raise _unexpected(200)
         return feed
 

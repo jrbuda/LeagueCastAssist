@@ -46,6 +46,10 @@ ROLE_NAMES = {
     "TOP": "Top", "JUNGLE": "Jungle", "MIDDLE": "Mid", "BOTTOM": "ADC", "UTILITY": "Support",
 }  # fmt: skip
 
+BLOCKED = (
+    "The video does not reach OBS on this PC: the network or a firewall blocks it. "
+    "It comes from media.budaslounge.com, UDP port 8189."
+)
 STATUS, FRIENDS, CLOCK, ACTION = "status", "friends", "clock", "action"
 QUIET = (STATUS, FRIENDS, CLOCK)  # again and again; the page shows it, the log need not
 
@@ -621,12 +625,13 @@ class ThreeViewPage(QWidget):
         self._render_attach(ready, [] if wrong else names)
         self._render_lanes()
         self._render_view()
+        trouble = self.feed_server.error or (BLOCKED if self.feed_server.blocked else "")
         self.address.setText(
-            self.feed_server.error
+            trouble
             or "Add this as a Browser Source, 1920 × 1080: "
             + page_address(self._settings().threeview.port)
         )
-        self.address.setStyleSheet(ERROR if self.feed_server.error else "")
+        self.address.setStyleSheet(ERROR if trouble else "")
         self.copy.setEnabled(not self.feed_server.error)
 
     def _render_friends(self, players: list[str], valid: bool) -> None:

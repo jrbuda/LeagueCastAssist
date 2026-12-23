@@ -442,6 +442,15 @@ def test_the_obs_address(page, settings) -> None:  # noqa: ANN001
     assert "taken" in page.address.text() and not page.copy.isEnabled()
 
 
+def test_a_network_that_blocks_the_video(page) -> None:  # noqa: ANN001
+    page.feed_server._feed.report("blocked")
+    page.render_all()
+    assert "UDP port 8189" in page.address.text() and page.copy.isEnabled()
+    page.feed_server._feed.report("playing")
+    page.render_all()
+    assert "Browser Source" in page.address.text()
+
+
 def test_the_control_tab_serves_obs_for_signed_in_producers_only(qapp, hub, ring) -> None:  # noqa: ANN001
     import socket
 
