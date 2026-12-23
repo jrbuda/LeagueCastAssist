@@ -157,7 +157,6 @@ class Power:
             else:
                 self._remember("power_hold", str(until))
         self._audit("power.hold", "all", f"{hours:g} h" if hours else "ended", actor=actor)
-        self._show(until)
         self.poke()
         return until
 
