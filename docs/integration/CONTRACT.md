@@ -1,6 +1,6 @@
 # LCA integration contract
 
-**Status:** agreed (LeagueCastAssist#8). **Version:** 1.6.0.
+**Status:** agreed (LeagueCastAssist#8). **Version:** 1.7.0.
 
 This document is the single source of truth for how LeagueCastAssist (LCA), the LCA Hub,
 VoiceBots, the overlay relay and LeagueStream work together. Every integration issue is
@@ -743,9 +743,15 @@ has only four spectator slots and the producers need them.
 - A clock from a different game than the nodes' is ignored and shown as `wrong_game`.
 
 **The feed in OBS.** LCA serves the three-lane feed on the producer's PC as a page for an OBS
-Browser Source (`http://127.0.0.1:<port>/threeview`). LCA fetches the video from the portal
-side with a read credential kept in memory, so the address in OBS holds no secret. The page is
-transparent when there is no feed.
+Browser Source (`http://127.0.0.1:<port>/threeview`). The page is transparent when there is no
+feed.
+
+- The video comes by WebRTC straight from the media server on `192.168.1.20`
+  (`media.budaslounge.com`, UDP 8189). It does not pass through Cloudflare.
+- LCA sets the connection up for the page (WHEP) at `https://lca.budaslounge.com/stream/whep/`,
+  with a read credential kept in memory. OBS never gets the credential, and it is never sent
+  unencrypted over the internet.
+- There is no second route. If the producer's network blocks the video, LCA says so.
 
 **Multiview page.** `https://lca.budaslounge.com/producer/multiview` in the portal, behind the
 portal's Discord login, shows the stitched feed and each node's own feed. The stream read
@@ -833,3 +839,4 @@ Services: the holder's claim tokens expire within 60 s; web panels see it on the
 | D19 | The three-lane feed goes to the producer's OBS, not to Twitch | The producer decides when it is on air |
 | D20 | Each autostream has its own OBS on `192.168.1.20`, with scenes made in normal OBS | Our custom scenes, animations and transitions are made for OBS, and separate copies keep the streams independent |
 | D21 | An autostream follows the flow of a normal cast: starting, draft, waiting, game, break | Viewers see the broadcast they know. The draft happens on a website the nodes cannot see, so the producer shows it |
+| D22 | The three-lane feed reaches OBS by WebRTC, straight from `192.168.1.20` | It arrives sooner and steadier than HLS, and Cloudflare's terms do not allow video on the service our web address uses |
