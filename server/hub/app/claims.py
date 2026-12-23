@@ -42,6 +42,11 @@ def kind_of(resource: str) -> str:
     return resource.split(":", 1)[0]
 
 
+def needs_machines(resource: str) -> bool:
+    """Whether a claim on it switches LeagueStream's machines on (contract §11.6)."""
+    return RESOURCE_SERVICE[kind_of(resource)] == "leaguestream"
+
+
 def modes_in(resources: list[str]) -> set[str]:
     return {kind for r in resources if (kind := kind_of(r)) in MODE_KINDS}
 
@@ -60,6 +65,7 @@ class Claim:
     ended_at: int | None
     end_reason: str | None
     resources: list[str] = field(default_factory=list)
+    answer_by: int | None = None  # the holder is asked whether the nodes are still needed
 
     @property
     def expires_at(self) -> int:
@@ -76,6 +82,7 @@ class Claim:
             "created_at": self.created_at,
             "renewed_at": self.renewed_at,
             "expires_at": self.expires_at,
+            "answer_by": self.answer_by,
         }
 
 
@@ -102,6 +109,10 @@ class ClaimStore:
         self.audit_log = audit_log
         self.clock = clock
         self.on_change = on_change
+        # Set by the power manager. In memory: after a restart the hour starts again.
+        self.answer_by: dict[str, int] = {}
+        self.still_here: dict[str, float] = {}
+        self.power_doc: Callable[[], dict[str, Any]] = lambda: {"machines": [], "held_until": None}
 
     # -- plumbing ------------------------------------------------------------
 
@@ -148,6 +159,7 @@ class ClaimStore:
         ).fetchall()
         claims = [Claim(**dict(r)) for r in rows]
         for claim in claims:
+            claim.answer_by = self.answer_by.get(claim.id)
             claim.resources = [
                 r["resource"]
                 for r in conn.execute(
@@ -335,6 +347,32 @@ class ClaimStore:
             raise HubError(410, "claim_ended", f"The claim has ended ({claim.end_reason}).")
         return claim
 
+    def answer(self, actor: Actor, claim_id: str) -> Claim:
+        """The holder still needs the nodes. Counts as a renew."""
+        claim = self.renew(actor, claim_id)
+        self.still_here[claim.id] = self.clock()
+        self.answer_by.pop(claim.id, None)
+        claim.answer_by = None
+        return claim
+
+    def release_idle(self, claim_id: str) -> None:
+        """Nobody answered: take the LeagueStream resources out of the claim."""
+        with self._txn() as (conn, records):
+            self._expire_due(conn, records)
+            for claim in self._load(conn, "id = ? AND ended_at IS NULL", (claim_id,)):
+                gone = [r for r in claim.resources if needs_machines(r)]
+                kept = [r for r in claim.resources if r not in gone]
+                conn.executemany(
+                    "DELETE FROM claim_resources WHERE claim_id = ? AND resource = ?",
+                    [(claim.id, r) for r in gone],
+                )
+                if not kept:
+                    conn.execute(
+                        "UPDATE claims SET ended_at = ?, end_reason = 'idle' WHERE id = ?",
+                        (int(self.clock()), claim.id),
+                    )
+                records.append(self._record(claim, "claim.idle_release", detail=",".join(gone)))
+
     def _lost_access(self, claim: Claim, scopes: tuple[str, ...]) -> bool:
         """On a test server, whether the claim needs a scope the user no longer has."""
         if claim.server == self.settings.discord_guild_id:
@@ -485,6 +523,7 @@ class ClaimStore:
             "channels": list(self.settings.channels),
             "resources": rows,
             "nodes_stale_since": None if stale is None else int(stale["value"]),
+            "power": self.power_doc(),
             "server_time": int(self.clock()),
         }
 

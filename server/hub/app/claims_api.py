@@ -110,6 +110,10 @@ def build_router(
     def renew(claim_id: str, actor: ClaimActor) -> JSONResponse:
         return answer(store.renew(actor, claim_id), actor, 200)
 
+    @router.post("/claims/{claim_id}/still-here")
+    def still_here(claim_id: str, actor: ClaimActor) -> JSONResponse:
+        return answer(store.answer(actor, claim_id), actor, 200)
+
     @router.patch("/claims/{claim_id}")
     def change(claim_id: str, body: ChangeBody, actor: ClaimActor) -> JSONResponse:
         return answer(store.change(actor, claim_id, body.add, body.remove), actor, 200)

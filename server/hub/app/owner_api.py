@@ -7,13 +7,14 @@ import re
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, StrictBool, StrictFloat, StrictInt
 
 from .audit import AuditLog
 from .claims import Actor, ClaimStore
 from .config import Settings
 from .directory import Directory
 from .errors import HubError
+from .power import MAX_HOLD_HOURS, Power
 from .testers import TesterStore, tester_scopes
 from .tokens import TokenService, bearer
 
@@ -25,11 +26,16 @@ class TesterBody(BaseModel):
     shared: StrictBool
 
 
+class HoldBody(BaseModel):
+    hours: StrictInt | StrictFloat
+
+
 def build_router(
     *,
     settings: Settings,
     testers: TesterStore,
     claims: ClaimStore,
+    power: Power,
     tokens: TokenService,
     directory: Directory,
     audit_log: AuditLog,
@@ -48,6 +54,14 @@ def build_router(
 
     Owner = Annotated[Actor, Depends(superadmin)]
     router = APIRouter(prefix="/hub/owner", dependencies=[Depends(superadmin)])
+
+    @router.put("/power/hold")
+    def hold(body: HoldBody, owner: Owner) -> dict[str, Any]:
+        if not 0 <= body.hours <= MAX_HOLD_HOURS:
+            raise HubError(400, "invalid_request", f"Field 'hours' must be 0 to {MAX_HOLD_HOURS}.")
+        if power.mode == "off":
+            raise HubError(409, "service_busy", "The hub does not switch the machines here.")
+        return {"ok": True, "held_until": power.hold(owner, body.hours)}
 
     def check_target(server_id: str, user_id: str) -> None:
         if server_id not in settings.test_servers:
