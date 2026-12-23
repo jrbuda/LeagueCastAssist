@@ -33,6 +33,7 @@ from league_cast_assist.models import MatchState
 from league_cast_assist.threeview.server import Feed, FeedServer, page_address
 from league_cast_assist.ui.autostream_page import ERROR, _Picker, _plain
 from league_cast_assist.ui.hub_session import HubCall, HubSession
+from league_cast_assist.ui.obs_help_dialog import ObsHelpDialog
 
 SCOPE = "leaguestream:pov"
 RESOURCE = "threeview"
@@ -305,7 +306,12 @@ class ThreeViewPage(QWidget):
         self.address = _plain()
         layout.addWidget(self.address)
         self.copy = self._button("Copy OBS address", self._copy_clicked)
-        layout.addWidget(self.copy)
+        self.help = self._button("Show me how", self._help_clicked)
+        self._help: ObsHelpDialog | None = None
+        row = QHBoxLayout()
+        row.addWidget(self.copy, 1)
+        row.addWidget(self.help)
+        layout.addLayout(row)
 
     # ── what is claimed ────────────────────────────────────────────────────
     @property
@@ -597,6 +603,12 @@ class ThreeViewPage(QWidget):
     def _copy_clicked(self) -> None:
         QGuiApplication.clipboard().setText(page_address(self._settings().threeview.port))
 
+    def _help_clicked(self) -> None:
+        if self._help is None:
+            self._help = ObsHelpDialog(self.window(), self._copy_clicked)
+        self._help.show()
+        self._help.raise_()
+
     # ── drawing ────────────────────────────────────────────────────────────
     def render_all(self) -> None:
         if self._steering and not self._closing:
@@ -630,6 +642,8 @@ class ThreeViewPage(QWidget):
             trouble
             or "Add this as a Browser Source, 1920 × 1080: "
             + page_address(self._settings().threeview.port)
+            # OBS tries less and less often when it was opened long before LeagueCastAssist.
+            + "\nNo picture? Click Refresh on this source in OBS."
         )
         self.address.setStyleSheet(ERROR if trouble else "")
         self.copy.setEnabled(not self.feed_server.error)
