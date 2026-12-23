@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QLabel
 from test_autostream import (  # noqa: F401
     CLAIM,
     FakePortal,
@@ -441,6 +442,22 @@ def test_the_obs_address(page, settings) -> None:  # noqa: ANN001
     page.feed_server.error = "Port 38999 is taken"
     page.render_all()
     assert "taken" in page.address.text() and not page.copy.isEnabled()
+
+
+def test_the_help_for_obs(page, settings) -> None:  # noqa: ANN001
+    settings.threeview.port = 38999
+    page.help.click()
+    dialog = page._help
+    assert dialog.isVisible() and not dialog.isModal()
+    pictures = [x for x in dialog.findChildren(QLabel) if x.accessibleName()]
+    assert len(pictures) == 2 and not any(x.pixmap().isNull() for x in pictures)
+    dialog.copy.click()
+    assert QGuiApplication.clipboard().text() == "http://127.0.0.1:38999/threeview"
+    assert dialog.copy.text() == "Copied"
+    dialog.close()
+    page.help.click()
+    assert page._help is dialog and dialog.copy.text() == "Copy OBS address"
+    dialog.close()
 
 
 def test_a_network_that_blocks_the_video(page) -> None:  # noqa: ANN001
