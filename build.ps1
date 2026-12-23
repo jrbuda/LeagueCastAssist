@@ -56,6 +56,7 @@ $mainArgs = @(
     "--add-data", "dist/updater.exe;.",
     "--add-data", "src/league_cast_assist/music/seed/music.db;.",
     "--add-data", "src/league_cast_assist/telestrator/pages;league_cast_assist/telestrator/pages",
+    "--add-data", "src/league_cast_assist/threeview/pages;league_cast_assist/threeview/pages",
     "--hidden-import", "keyring.backends.Windows"
 )
 

@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from league_cast_assist.config import AppSettings
 from league_cast_assist.hub.claims import ENDED, RENEW_FAILING, ClaimSession
 from league_cast_assist.hub.errors import HubError
 from league_cast_assist.hub.resources import ResourceWatcher
@@ -30,6 +31,7 @@ from league_cast_assist.ui.autostream_page import AutoStreamPage
 from league_cast_assist.ui.hub_session import HubCall, HubSession
 from league_cast_assist.ui.nodes_page import NodesPage
 from league_cast_assist.ui.overlay_page import OverlayPage
+from league_cast_assist.ui.threeview_page import ThreeViewPage
 from league_cast_assist.ui.voicebots_page import VoiceBotsPage
 
 LOGGER = logging.getLogger(__name__)
@@ -77,6 +79,8 @@ class ControlPage(QWidget):
         hub: HubSession,
         parent: QWidget | None = None,
         live_game: Callable[[], bool] = lambda: False,
+        settings: Callable[[], AppSettings] | None = None,
+        save_settings: Callable[[], object] = lambda: None,
     ) -> None:
         super().__init__(parent)
         self._hub = hub
@@ -116,6 +120,10 @@ class ControlPage(QWidget):
         self.tabs.addTab(self.overlay_page, "Overlay")
         self.autostream_page = AutoStreamPage(hub, self.claim_session)
         self.tabs.addTab(self.autostream_page, "AutoStream")
+        self.threeview_page = ThreeViewPage(
+            hub, self.claim_session, settings=settings, save=save_settings
+        )
+        self.tabs.addTab(self.threeview_page, "Three-lane view")
         self.nodes_page = NodesPage(hub, self.claim_session)
         self.tabs.addTab(self.nodes_page, "Nodes")
         self.admin_page = AdminPage(hub)
@@ -212,12 +220,15 @@ class ControlPage(QWidget):
 
         self.voicebots_page.on_hub_changed()
         self.autostream_page.on_hub_changed()
+        self.threeview_page.on_hub_changed()
+        self.threeview_page.serve(self._active and signed_in)
         self.nodes_page.on_hub_changed()
         admin = signed_in and is_admin(self._hub)
         for page, visible in (
             (self.voicebots_page, signed_in),
             (self.overlay_page, signed_in),
             (self.autostream_page, signed_in),
+            (self.threeview_page, signed_in),
             (self.nodes_page, signed_in),
             (self.admin_page, admin),
         ):
@@ -257,6 +268,7 @@ class ControlPage(QWidget):
         self.voicebots_page.render_all()
         self.overlay_page.render_all()
         self.autostream_page.render_all()
+        self.threeview_page.render_all()
         self.nodes_page.render_all()
         self._render()
 

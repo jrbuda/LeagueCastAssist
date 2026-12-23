@@ -221,7 +221,10 @@ class MainWindow(QMainWindow):
         self._telestrator_page = TelestratorPage(self._settings)
         self._tabs.addTab(self._telestrator_page, "Telestrator")
         self._control_page = ControlPage(
-            self._hub, live_game=lambda: self._state.source == "liveclient"
+            self._hub,
+            live_game=lambda: self._state.source == "liveclient",
+            settings=lambda: self._settings,  # the settings dialog replaces them
+            save_settings=lambda: save_settings(self._settings),
         )
         self._tabs.addTab(self._control_page, "Control")
         self._tabs.setCurrentIndex(0)
@@ -468,6 +471,7 @@ class MainWindow(QMainWindow):
         self._state = state
         self._match_page.update_state(state)
         self._control_page.voicebots_page.on_match_state(state)
+        self._control_page.threeview_page.on_match_state(state)
         self.statusBar().showMessage(state.status)
 
         if self._debug_simulation_active or state.source == "debug":
@@ -1251,6 +1255,7 @@ class MainWindow(QMainWindow):
                 *self._control_page.voicebots_page.workers,
                 *self._control_page.overlay_page.workers,
                 *self._control_page.autostream_page.workers,
+                *self._control_page.threeview_page.workers,
                 *self._control_page.nodes_page.workers,
             )
             if thread is not None and thread.isRunning()
@@ -1261,6 +1266,7 @@ class MainWindow(QMainWindow):
         self._control_page.voicebots_page.shutdown()  # or its polling would never let go
         self._control_page.overlay_page.shutdown()
         self._control_page.autostream_page.shutdown()
+        self._control_page.threeview_page.shutdown()
         self._control_page.nodes_page.shutdown()
         if self._debug_data_worker is not None:
             self._debug_data_worker.cancel()

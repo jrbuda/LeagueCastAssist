@@ -30,5 +30,7 @@ def configure_logging() -> Path:
             format="%(asctime)s %(levelname)s %(name)s: %(message)s",
             force=True,
         )
+    # It writes a line for every request, and the feed for OBS makes several a second.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger(__name__).info("Logging initialized")
     return log_path

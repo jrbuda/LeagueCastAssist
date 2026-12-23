@@ -538,6 +538,17 @@ class SettingsDialog(QDialog):
         self._hub_error.setWordWrap(True)
         layout.addWidget(self._hub_error)
 
+        feed = QFormLayout()
+        self._threeview_port = QSpinBox()
+        self._threeview_port.setRange(1024, 65535)
+        self._threeview_port.setValue(self.settings.threeview.port)
+        self._threeview_port.setToolTip(
+            "Part of the three-lane view's address in OBS. Change it only when another "
+            "program on this PC uses it, and copy the new address to OBS."
+        )
+        feed.addRow("Three-lane view port", self._threeview_port)
+        layout.addLayout(feed)
+
         note = QLabel("Signing in and out takes effect right away, without pressing OK.")
         note.setObjectName("Muted")
         note.setWordWrap(True)
@@ -775,6 +786,8 @@ class SettingsDialog(QDialog):
         telestrator.message_popup_corner = str(self._message_corner.currentData())
         telestrator.message_popup_seconds = int(self._message_seconds.value())
         telestrator.message_hide_from_capture = self._message_capture.isChecked()
+        if self._hub is not None:
+            self.settings.threeview.port = self._threeview_port.value()
         self.settings.first_launch_complete = True
 
     @property

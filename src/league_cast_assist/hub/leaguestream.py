@@ -66,6 +66,21 @@ class LeagueStreamClient:
         """A node's last recovery: ``action``, ``phase`` and ``message``."""
         return self._read(f"/api/nodes/{quote(node, safe='')}/recover").get("recovery")
 
+    def threeview(self) -> dict[str, Any]:
+        """The three-lane view: ``nodes``, ``roster`` and ``view``."""
+        view = self._read("/api/threeview")
+        if not isinstance(view.get("nodes"), list):
+            raise _unexpected(200)
+        return view
+
+    def feed(self) -> dict[str, Any]:
+        """The stitched feed (``program``) and ``authorization``, which is a secret."""
+        feed = self._read("/api/feed")
+        program, secret = feed.get("program"), feed.get("authorization")
+        if not isinstance(program, dict) or not program.get("hls_url") or not secret:
+            raise _unexpected(200)
+        return feed
+
     # ── acting (claim token) ───────────────────────────────────────────────
     def control(self, action: str, body: dict[str, Any]) -> dict[str, Any]:
         token = self._claims.token_for(SERVICE)

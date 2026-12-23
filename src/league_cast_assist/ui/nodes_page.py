@@ -1,9 +1,7 @@
-"""The Nodes sub-tab: friend requests from the nodes, and getting one working again
-(contract §11.3)."""
+"""The Nodes sub-tab: how the nodes are, and getting one working again (contract §11.3)."""
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from typing import Any
 
@@ -13,7 +11,6 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QLabel,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -25,11 +22,10 @@ from league_cast_assist.hub.errors import HubError
 from league_cast_assist.hub.leaguestream import LeagueStreamClient
 from league_cast_assist.ui.autostream_page import ERROR, _plain, node_text
 from league_cast_assist.ui.hub_session import HubCall, HubSession
+from league_cast_assist.ui.threeview_page import _clear
 
 POLL_MS = 10_000
 SCOPE = "leaguestream:pov"
-MAX_NAMES = 10
-RIOT_ID = re.compile(r"[^#]{3,16}#[^#\s]{3,5}")
 STATUS = "status"
 
 # Mildest first: what a node is asked to do, its button, and what it costs.
@@ -42,19 +38,6 @@ RECOVERY = {
         "helps when Vanguard shows an error.",
     ),
 }
-
-
-def riot_ids(text: str) -> tuple[list[str], str]:
-    """The names, one per line, and what is wrong with them."""
-    names = list(dict.fromkeys(line.strip() for line in text.splitlines() if line.strip()))
-    wrong = [name for name in names if not RIOT_ID.fullmatch(name)]
-    if wrong:
-        return names, f"Not a Riot ID (Name#TAG): {', '.join(wrong)}"
-    if not names:
-        return names, "Type at least one Riot ID, such as Name#TAG."
-    if len(names) > MAX_NAMES:
-        return names, f"At most {MAX_NAMES} players at a time."
-    return names, ""
 
 
 class NodesPage(QWidget):
@@ -75,8 +58,6 @@ class NodesPage(QWidget):
         self._nodes: list[dict[str, Any]] | None = None  # None: not known now
         self._online: set[str] = set()
         self._recovery: dict[str, dict[str, Any] | None] = {}
-        self._friends: dict[str, set[str] | None] = {}  # None: the node did not answer
-        self._sent: dict[tuple[str, str], str] = {}  # (node, player) -> how the request went
         self._errors: dict[str, str] = {}
         self._calls: dict[str, HubCall] = {}
         self._closing = False
@@ -103,27 +84,6 @@ class NodesPage(QWidget):
         self.buttons: dict[tuple[str, str], QPushButton] = {}
         layout.addWidget(nodes)
 
-        friends = QGroupBox("Friends")
-        box = QVBoxLayout(friends)
-        box.addWidget(
-            _plain(
-                "The nodes watch a match through a friend who plays in it. Send the requests "
-                "early: each player has to accept them. One player per node is enough."
-            )
-        )
-        self.players = QPlainTextEdit()
-        self.players.setPlaceholderText("One Riot ID per line, such as Name#TAG")
-        self.players.setMaximumHeight(130)
-        self.players.textChanged.connect(self._render_friends)
-        box.addWidget(self.players)
-        self.send = QPushButton("Send friend requests")
-        self.send.clicked.connect(lambda _checked=False: self._send_clicked())
-        box.addWidget(self.send)
-        self._friend_grid = QGridLayout()
-        box.addLayout(self._friend_grid)
-        self.cells: dict[tuple[str, str], QLabel] = {}
-        self._shown: tuple[list[str], list[str]] = ([], [])
-        layout.addWidget(friends)
         layout.addStretch(1)
 
         self._timer = QTimer(self)
@@ -171,7 +131,7 @@ class NodesPage(QWidget):
         server = f"{user.id}/{user.server}" if user is not None else None
         if server != self._server:
             self._server = server
-            self._nodes, self._errors, self._sent = None, {}, {}
+            self._nodes, self._errors = None, {}
             if self.isVisible():
                 self.refresh()
         self.render_all()
@@ -181,22 +141,18 @@ class NodesPage(QWidget):
         def ask() -> tuple[Any, ...]:
             state = self.client.state()
             nodes = [n for n in state["nodes"] if n.get("role") == "pov" and n.get("enabled")]
-            recovery, friends = {}, {}
+            recovery = {}
             for name in (str(n["name"]) for n in nodes):
                 try:
                     recovery[name] = self.client.recovery(name)
                 except HubError:
                     recovery[name] = None
-                try:
-                    friends[name] = {friend.casefold() for friend in self.client.friends(name)}
-                except HubError:
-                    friends[name] = None  # its own row says so; the others still show
             paths = (state.get("restream") or {}).get("paths") or []
             online = {str(p.get("name")) for p in paths if p.get("online")}
-            return nodes, online, recovery, friends
+            return nodes, online, recovery
 
         def done(reply: tuple[Any, ...]) -> None:
-            self._nodes, self._online, self._recovery, self._friends = reply
+            self._nodes, self._online, self._recovery = reply
 
         self._call(STATUS, ask, done)
 
@@ -248,28 +204,6 @@ class NodesPage(QWidget):
 
             self._call(f"node {node}", lambda: self.client.control("node_recover", body), done)
 
-    def _send_clicked(self) -> None:
-        names, wrong = riot_ids(self.players.toPlainText())
-        self._errors["names"] = wrong
-        self.render_all()
-        if wrong:
-            return
-        for node in self.held:
-            # A node is not asked again for players who are its friends already.
-            friends = self._friends.get(node) or set()
-            missing = [name for name in names if name.casefold() not in friends]
-            if missing:
-                self._request_friends(node, missing)
-
-    def _request_friends(self, node: str, names: list[str]) -> None:
-        def done(reply: dict[str, Any]) -> None:
-            for result in reply.get("results") or []:
-                text = "requested" if result.get("ok") else str(result.get("error") or "refused")
-                self._sent[(node, str(result.get("name")).casefold())] = text
-
-        body = {"node": node, "names": names}
-        self._call(f"friends {node}", lambda: self.client.control("friends_request", body), done)
-
     # ── drawing ────────────────────────────────────────────────────────────
     def render_all(self) -> None:
         held = self.held
@@ -285,10 +219,6 @@ class NodesPage(QWidget):
         self.error.setText(text)
         self.error.setVisible(bool(text))
         self._render_nodes(held)
-        sending = any(key.startswith("friends ") for key in self._calls)
-        self.send.setEnabled(self._permitted and bool(held) and not sending)
-        self.send.setText("Sending…" if sending else "Send friend requests")
-        self._render_friends()
 
     def _render_nodes(self, held: list[str]) -> None:
         nodes = {str(n["name"]): n for n in self._nodes or []}
@@ -320,35 +250,3 @@ class NodesPage(QWidget):
                 self.buttons[(name, action)].setEnabled(
                     self._permitted and name in held and not busy
                 )
-
-    def _render_friends(self) -> None:
-        players = riot_ids(self.players.toPlainText())[0][:MAX_NAMES]
-        nodes = [str(n["name"]) for n in self._nodes or []]
-        if (nodes, players) != self._shown:
-            self._shown = (nodes, players)
-            _clear(self._friend_grid)
-            self.cells = {}
-            if players:
-                for column, node in enumerate(nodes, 1):
-                    self._friend_grid.addWidget(_plain(node), 0, column)
-                for row, player in enumerate(players, 1):
-                    self._friend_grid.addWidget(_plain(player), row, 0)
-                    for column, node in enumerate(nodes, 1):
-                        cell = self.cells[(node, player)] = _plain()
-                        self._friend_grid.addWidget(cell, row, column)
-        for (node, player), cell in self.cells.items():
-            friends, name = self._friends.get(node), player.casefold()
-            if friends is not None and name in friends:
-                text = "friend"
-            else:
-                text = self._sent.get((node, name)) or (
-                    "League does not answer" if friends is None else "not a friend"
-                )
-            cell.setText(text)
-
-
-def _clear(grid: QGridLayout) -> None:
-    while grid.count():
-        widget = grid.takeAt(0).widget()
-        widget.hide()
-        widget.deleteLater()
