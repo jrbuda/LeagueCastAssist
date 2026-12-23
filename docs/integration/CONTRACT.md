@@ -1,6 +1,6 @@
 # LCA integration contract
 
-**Status:** agreed (LeagueCastAssist#8). **Version:** 1.5.0.
+**Status:** agreed (LeagueCastAssist#8). **Version:** 1.6.0.
 
 This document is the single source of truth for how LeagueCastAssist (LCA), the LCA Hub,
 VoiceBots, the overlay relay and LeagueStream work together. Every integration issue is
@@ -626,6 +626,7 @@ routes (§3.5).
 | `solo_start` | `autostream:<channel>` and `pov-node:<node>` | `leaguestream:solo` |
 | `solo_stop`, `solo_scene`, `solo_teams` | `autostream:<channel>` | `leaguestream:solo` |
 | `friends_request` | every named `pov-node:<node>` | `leaguestream:pov` |
+| `node_recover` | `pov-node:<node>` | `leaguestream:pov` |
 | `nodes_attach`, `nodes_detach` | `threeview` and every named `pov-node:<node>` | `leaguestream:pov` |
 | `view_start`, `view_stop`, `view_players`, `view_sync`, `clock` | `threeview` | `leaguestream:pov` |
 | `replay_start`, `replay_stop` | one `pov-node:<node>` | `leaguestream:replay` |
@@ -645,6 +646,22 @@ routes (§3.5).
 **Video path.** Nodes send their picture to the media server on `192.168.1.20` and nowhere
 else. That machine alone sends to Twitch. A Twitch stream key never leaves it and is never sent
 to a node.
+
+**Node recovery.** `node_recover {"node", "action"}` gets a node that acts up working again. It
+answers at once; `GET /producer/api/nodes/<node>/recover` shows how it goes.
+
+| `action` | What it does | Ready within |
+|---|---|---|
+| `agent` | Restarts the node's agent. A running game stays open | 90 s |
+| `client` | Closes the game and restarts League and the agent | 240 s |
+| `reboot` | Restarts Windows, or switches on a node that is off | 600 s |
+
+- The orchestrator does this without the node's agent, because the agent may be what is broken.
+  Its key on the nodes can do these three things and nothing else.
+- `phase` is `running`, `ready` or `failed`. A failure names the next step. When Vanguard does
+  not start, that is always `reboot`.
+- It is allowed while the node is in use, because that is when it is needed. LCA asks first,
+  except for `agent`. A second recovery of the same node is `409 service_busy`.
 
 **Autostream.** One node joins by **tournament code** and spectates with the automatic
 camera. On `192.168.1.20` the channel's own OBS puts that picture in its scenes and sends the
