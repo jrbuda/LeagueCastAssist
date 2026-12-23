@@ -1,6 +1,6 @@
 # LCA integration contract
 
-**Status:** agreed (LeagueCastAssist#8). **Version:** 1.8.0.
+**Status:** agreed (LeagueCastAssist#8). **Version:** 1.8.1.
 
 This document is the single source of truth for how LeagueCastAssist (LCA), the LCA Hub,
 VoiceBots, the overlay relay and LeagueStream work together. Every integration issue is
@@ -850,7 +850,9 @@ administrator: it leaves a request, and a small system service that can only swi
 off carries it out.
 
 **Hold.** A superadmin can keep the machines on for up to 24 hours, for maintenance and tests, in
-LCA's Admin page. Holding also wakes them. It ends by itself.
+LCA's Admin page. Holding also wakes them. It ends by itself. The route is
+`PUT /hub/owner/power/hold` with `{"hours": 4}` (0 to 24, 0 ends it), superadmins only, and it
+returns `{"ok": true, "held_until": …}`. With `HUB_POWER_MODE=off` it answers `409 service_busy`.
 
 **Weekly update.** Every Thursday at 04:30 Pacific time the hub wakes all machines, so that
 League, Windows and Linux can update. They are switched off when the updates are done, and
