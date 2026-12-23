@@ -323,7 +323,7 @@ class MainWindow(QMainWindow):
         dock_action.triggered.connect(self._dock_music)
         file_menu.addAction(dock_action)
         file_menu.aboutToShow.connect(  # only of use while it has its own window
-            lambda: dock_action.setEnabled(self._tabs.is_detached(self._music_page))
+            lambda: dock_action.setVisible(self._tabs.is_detached(self._music_page))
         )
 
         overlay_action = QAction("Show OBS Now Playing Window", self)
