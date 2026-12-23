@@ -1,6 +1,6 @@
 # LCA integration contract
 
-**Status:** agreed (LeagueCastAssist#8). **Version:** 1.7.0.
+**Status:** agreed (LeagueCastAssist#8). **Version:** 1.8.0.
 
 This document is the single source of truth for how LeagueCastAssist (LCA), the LCA Hub,
 VoiceBots, the overlay relay and LeagueStream work together. Every integration issue is
@@ -374,7 +374,8 @@ node: three.
 - A node that disappears while claimed stays in the claim, marked `"available": false`, until
   the claim ends. It is not offered to new claims.
 - If the orchestrator is unreachable, the hub keeps the last list and reports
-  `"nodes_stale_since"` in `GET /hub/resources`.
+  `"nodes_stale_since"` in `GET /hub/resources`. While the hub itself keeps the machine
+  switched off (§11.6), the last list is right: it stays offered, and nothing is stale.
 
 ---
 
@@ -406,6 +407,12 @@ node: three.
 - **Same rule for every client.** LCA and web pages both keep a claim only by renewing it. A
   claim made in a web panel renews while that page is open and ends 90 s after the last
   open page stops renewing. There are no hours-long claims.
+- **Claims decide what is switched on.** A claim on a LeagueStream resource wakes the machines
+  it needs and keeps them on (§11.6). `voicebots` and `overlay:` need none of them.
+- **Still using the nodes?** When a claim with LeagueStream resources has had no game, no stream
+  and no LeagueStream control action for **1 hour**, the hub asks its holder. Without an answer
+  within **5 minutes** those resources leave the claim; the rest of the claim stays. An answer
+  starts a new hour.
 
 ### 6.2 Resource status — `GET /hub/resources` (access token, `hub:claim` or any `:view`)
 
@@ -419,9 +426,20 @@ node: three.
     {"id": "overlay:thearchiveslol2", "service": "overlay", "available": true, "held_by": null}
   ],
   "nodes_stale_since": null,
+  "power": {
+    "machines": [
+      {"name": "192.168.1.20", "state": "on", "off_at": null},
+      {"name": "node1", "state": "starting", "off_at": null},
+      {"name": "node2", "state": "on", "off_at": 1797801800}
+    ],
+    "held_until": null
+  },
   "server_time": 1797800000
 }
 ```
+
+`power` is §11.6: each machine's `state`, and `off_at`, when it will be switched off if nobody
+claims it.
 
 `server` is on `voicebots` entries only. The document shows the `voicebots` entry of the
 access token's server; no other server's entry is ever included.
@@ -462,6 +480,12 @@ LCA calls it every **30 s**. On a failed renew (network or 5xx) LCA retries afte
 10 s; the claim survives two missed renews. `410 claim_ended` means the claim is gone
 (expired or force-released): LCA stops every integration that needed it and tells the producer.
 
+The claim holds `"answer_by"`: `null`, or the time by which the holder must say that the nodes
+are still needed (§6.1). `POST /hub/claims/{id}/still-here` (holder only) is that answer and
+returns the claim as above. LCA asks with a sound and a window in front of the others. When the
+time runs out, the next renew returns the claim without its LeagueStream resources, and LCA
+says why.
+
 ### 6.5 Change resources — `PATCH /hub/claims/{id}` (access token, holder only)
 
 Request: `{"add": ["autostream:thearchiveslol"], "remove": ["overlay:thearchiveslol"]}`.
@@ -469,7 +493,8 @@ Removing all resources ends the claim. Response as §6.4.
 
 ### 6.6 Release — `DELETE /hub/claims/{id}` (holder) → `200 {"ok": true}`
 
-LCA releases on sign-out and on app exit. A crash is covered by expiry.
+LCA releases on sign-out and on app exit, without being asked. A crash, a lost connection or a PC
+that goes to sleep is covered by expiry.
 
 ### 6.7 Force-release — `POST /hub/claims/{id}/force-release` (`hub:admin`)
 
@@ -567,7 +592,7 @@ action, 90-day retention:
 - The hub's own actions: `auth.sign_in`, `auth.refresh`, `auth.revoke`, `token.reuse_detected`,
   `claim.create`, `claim.renew` (first and every 10th only), `claim.change`, `claim.release`,
   `claim.expire` (recorded when first observed), `claim.force_release`, `permissions.change`,
-  `testers.change`.
+  `testers.change`, `claim.idle_release`, `power.wake`, `power.off`, `power.failed`, `power.hold`.
 - LeagueStream does not audit `clock`; it is sent every few seconds and changes nothing by itself.
 - The hub and VoiceBots add `server`, the Discord server id the action was for.
 
@@ -774,6 +799,67 @@ change: one node watches the kill feed and timeline.
 - Never stores tokens outside Credential Manager (refresh) and memory (access, claim).
 - Stops every integration within 5 s of `410 claim_ended` or of the producer releasing.
 
+### 11.6 Power: the machines are off when nobody needs them
+
+`192.168.1.20` and the nodes are switched off while they are not used, because of the heat in
+the rack. The hub decides this. It runs on `192.168.1.9`, which is always on, and it knows the
+claims. VoiceBots, the overlays and the music also run there and never need the other machines.
+
+**In use.** A machine is in use while any of these is true:
+
+| | Node | `192.168.1.20` |
+|---|---|---|
+| A live claim | names that node | holds any LeagueStream resource |
+| Work that is running, with or without a claim | a game on its screen, an attach, a view, an autostream or a recovery | the same, on any node, or a stream to Twitch |
+| Other machines | | any node is on |
+| A hold (below) | yes | yes |
+
+LCA being open with such a claim is therefore enough. Matches start late, and nothing is
+switched off while a producer waits.
+
+**Switching on.**
+
+- A claim on a LeagueStream resource wakes `192.168.1.20` and the nodes in the claim at once.
+  Nodes that nobody claimed stay off. The hub sends the Wake-on-LAN packets to all of them
+  itself, so that they start side by side.
+- `state` is `off`, `starting`, `on`, `stopping` or `failed`. A node is `on` when its agent
+  answers and League is ready. LCA shows "Starting up" until then, and control actions answer
+  `409 service_busy`.
+- The packet is repeated every 30 s. A machine that is not `on` after 10 minutes is `failed`,
+  and LCA names it and what to do. The hub keeps trying while the claim lives.
+- The hub learns the nodes' network addresses from the orchestrator and remembers them.
+
+**Switching off.**
+
+- When a machine stops being in use, a countdown of **30 minutes** starts. Any use ends the
+  countdown, and the next one starts from the full 30 minutes.
+- Nodes go first. `192.168.1.20` goes when its own countdown has ended and every node is off.
+- **Never on a guess.** The hub switches off only what it has checked within the last minute. If
+  it cannot tell whether a machine is in use, the machine stays on. This includes a hub that
+  has just started: it begins with a full countdown.
+- **The orchestrator has the last word.** It checks its sessions and the node's screen again and
+  refuses with `409 service_busy` if anything runs. It never forces a game closed.
+- A claim that comes while a machine is `stopping` is accepted. The hub waits until the machine
+  is off, then wakes it.
+- A broadcast that is still running when LCA closes is finished first (§11.3). The countdown
+  starts after it.
+
+**Rights.** The hub gets a power token for the orchestrator (`LOLCAST_POWER_TOKEN`). It allows
+switching off the nodes and `192.168.1.20`, and nothing else. The orchestrator does not run as an
+administrator: it leaves a request, and a small system service that can only switch the machine
+off carries it out.
+
+**Hold.** A superadmin can keep the machines on for up to 24 hours, for maintenance and tests, in
+LCA's Admin page. Holding also wakes them. It ends by itself.
+
+**Weekly update.** Every Thursday at 04:30 Pacific time the hub wakes all machines, so that
+League, Windows and Linux can update. They are switched off when the updates are done, and
+after 2 hours at the latest. It is skipped when a machine is claimed or held, and a claim during
+the update takes over.
+
+**Setting.** `HUB_POWER_MODE` is `off`, `watch` or `on`. With `watch` the hub only writes to the
+audit log what it would have done.
+
 ---
 
 ## 12. Sequences
@@ -840,3 +926,6 @@ Services: the holder's claim tokens expire within 60 s; web panels see it on the
 | D20 | Each autostream has its own OBS on `192.168.1.20`, with scenes made in normal OBS | Our custom scenes, animations and transitions are made for OBS, and separate copies keep the streams independent |
 | D21 | An autostream follows the flow of a normal cast: starting, draft, waiting, game, break | Viewers see the broadcast they know. The draft happens on a website the nodes cannot see, so the producer shows it |
 | D22 | The three-lane feed reaches OBS by WebRTC, straight from `192.168.1.20` | It arrives sooner and steadier than HLS, and Cloudflare's terms do not allow video on the service our web address uses |
+| D23 | The hub switches the machines on and off, by claims, with 30 minutes of patience | The rack gets hot. The hub is always on and knows who needs what |
+| D24 | Only claims that need the machines count, and an idle one is asked about after 1 hour | A forgotten LCA must not keep the rack warm all night. A producer waiting for a late match only has to click once |
+| D25 | The hub may switch machines off, with a token for only that (extends D5) | Someone must do it while no producer is there, and it still cannot control nodes or streams |
