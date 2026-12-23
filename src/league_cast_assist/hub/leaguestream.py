@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -54,11 +55,22 @@ class LeagueStreamClient:
             raise _unexpected(200)
         return solo
 
+    def friends(self, node: str) -> list[str]:
+        """The players on a node's friends list, as Name#TAG."""
+        friends = self._read(f"/api/nodes/{quote(node, safe='')}/friends").get("friends")
+        if not isinstance(friends, list):
+            raise _unexpected(200)
+        return [str(friend.get("name") or "") for friend in friends]
+
+    def recovery(self, node: str) -> dict[str, Any] | None:
+        """A node's last recovery: ``action``, ``phase`` and ``message``."""
+        return self._read(f"/api/nodes/{quote(node, safe='')}/recover").get("recovery")
+
     # ── acting (claim token) ───────────────────────────────────────────────
     def control(self, action: str, body: dict[str, Any]) -> dict[str, Any]:
         token = self._claims.token_for(SERVICE)
         if token is None:
-            raise HubError(0, "not_claimed", "Claim AutoStream first.")
+            raise HubError(0, "not_claimed", "Claim it on the Claim tab first.")
         return self._send("POST", f"/api/control/{action}", token, CONTROL_TIMEOUT, json=body)
 
     # ── requests ───────────────────────────────────────────────────────────
