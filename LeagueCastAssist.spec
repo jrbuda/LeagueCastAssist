@@ -5,7 +5,7 @@ a = Analysis(
     ['src\\league_cast_assist\\app.py'],
     pathex=[],
     binaries=[],
-    datas=[('megaphone-icon.png', '.'), ('dist/updater.exe', '.'), ('src/league_cast_assist/music/seed/music.db', '.'), ('src/league_cast_assist/telestrator/pages', 'league_cast_assist/telestrator/pages')],
+    datas=[('megaphone-icon.png', '.'), ('dist/updater.exe', '.'), ('src/league_cast_assist/music/seed/music.db', '.'), ('src/league_cast_assist/telestrator/pages', 'league_cast_assist/telestrator/pages'), ('src/league_cast_assist/threeview/pages', 'league_cast_assist/threeview/pages')],
     hiddenimports=['keyring.backends.Windows'],
     hookspath=[],
     hooksconfig={},

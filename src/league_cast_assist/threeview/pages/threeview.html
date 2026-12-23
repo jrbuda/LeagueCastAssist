@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Three-lane view</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+  video { display: block; width: 100%; height: 100%; object-fit: contain; }
+  video[hidden] { display: none; }
+</style>
+<video id="feed" muted autoplay playsinline hidden></video>
+<script src="/threeview/hls.min.js"></script>
+<script>
+const video = document.getElementById('feed');
+let hls = null;
+let misses = 0;
+
+function stop() {
+  if (hls) hls.destroy();
+  hls = null;
+  video.hidden = true;  // the page is transparent now
+}
+
+function play() {
+  if (hls) return;
+  hls = new Hls({liveSyncDuration: 1.5, liveMaxLatencyDuration: 5});
+  hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}));
+  // The next look, a few seconds later, starts it again.
+  hls.on(Hls.Events.ERROR, (_event, error) => { if (error.fatal) stop(); });
+  hls.loadSource('/threeview/hls/index.m3u8');
+  hls.attachMedia(video);
+}
+
+video.addEventListener('playing', () => { video.hidden = !hls; });
+
+async function look() {
+  let live = false;
+  try {
+    const answer = await fetch('/threeview/live', {cache: 'no-store'});
+    live = answer.ok && (await answer.json()).live;
+  } catch (error) { /* LeagueCastAssist was closed */ }
+  misses = live ? 0 : misses + 1;
+  if (live) play();
+  else if (misses > 1) stop();  // one bad answer does not take a good picture off the air
+  setTimeout(look, 3000);
+}
+
+look();
+</script>
+</html>
