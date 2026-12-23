@@ -2,10 +2,17 @@
 
 Native desktop companion app for League of Legends custom-game casters.
 
-The window has two pages. **Match** is the team-vs-team champion, ability, item and item-value view.
-**Music** is the cast break-music producer: weighted no-repeat playback, an OBS "Now Playing" window and a
-one-tap library. Pages can be torn off into their own window by dragging the tab, and the app follows the
-game automatically: match data in game, music when idle.
+Which tabs you see depends on your role, caster or producer:
+
+- **Match**: the team-vs-team champion, ability, item and item-value view.
+- **Music**: the break-music producer, with weighted no-repeat playback, an OBS "Now Playing" window and a
+  one-tap library.
+- **Telestrator**: drawing on the picture, shared between casters.
+- **Control**: for producers, after signing in with Discord. Claim a Twitch channel and run the VoiceBots,
+  the viewer overlay, autostreams and the nodes. See the [producer guide](docs/PRODUCER_GUIDE.md).
+
+Tabs can be torn off into their own window by dragging them, and the app follows the game automatically:
+match data in game, music when idle.
 
 See `DESIGN.md` for the current product and architecture direction.
 
