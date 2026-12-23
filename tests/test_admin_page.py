@@ -98,6 +98,8 @@ class AdminHub:
                 rows.append({"id": key, "name": "", "shared": body["shared"]})
             self.testers[server] = rows
             return httpx.Response(200, json={"ok": True})
+        if path == "/owner/power/hold":
+            return httpx.Response(200, json={"ok": True, "held_until": None})
         if path.endswith("/force-release"):
             return httpx.Response(200, json={"ok": True})
         raise AssertionError(path)
@@ -307,3 +309,28 @@ def test_force_release_needs_a_reason(qapp, ring, admin_hub, reason) -> None:  #
     page._force.click()
     assert admin_hub.changes() == []
     assert not page._error.isHidden()
+
+
+def test_a_superadmin_can_keep_the_machines_on(qapp, owner_hub, ring) -> None:  # noqa: ANN001
+    page = opened(qapp, owner_hub, ring)
+    assert not page._power_box.isHidden()
+    page._hold_hours.setCurrentIndex(page._hold_hours.findData(4))
+    page._hold.click()
+    idle(page)
+    page._unhold.click()
+    idle(page)
+    assert owner_hub.changes() == [
+        ("PUT", "/owner/power/hold", {"hours": 4}),
+        ("PUT", "/owner/power/hold", {"hours": 0}),
+    ]
+    machines = [
+        {"name": "192.168.1.20", "state": "on", "off_at": None},
+        {"name": "node1", "state": "on", "off_at": 1797801800},
+    ]
+    page.show_power({"power": {"machines": machines, "held_until": 1797801800}})
+    assert page.power_text.text().startswith("stream server: on\nnode1: on, switches off at ")
+    assert page.hold_text.text().startswith("Kept on until ")
+
+
+def test_an_admin_does_not_see_the_power_switch(qapp, admin_hub, ring) -> None:  # noqa: ANN001
+    assert opened(qapp, admin_hub, ring)._power_box.isHidden()
