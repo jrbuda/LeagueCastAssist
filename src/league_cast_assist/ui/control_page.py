@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -31,6 +32,7 @@ from league_cast_assist.ui.autostream_page import AutoStreamPage
 from league_cast_assist.ui.hub_session import HubCall, HubSession
 from league_cast_assist.ui.nodes_page import NodesPage
 from league_cast_assist.ui.overlay_page import OverlayPage
+from league_cast_assist.ui.power import StillHereDialog, claim_status
 from league_cast_assist.ui.threeview_page import ThreeViewPage
 from league_cast_assist.ui.voicebots_page import VoiceBotsPage
 
@@ -38,6 +40,10 @@ LOGGER = logging.getLogger(__name__)
 
 YELLOW = "background:#5c4b00;color:#fff3c4;padding:6px;border-radius:4px;"
 RED = "background:#5c1a1a;color:#ffd6d6;padding:6px;border-radius:4px;"
+IDLE_RELEASED = (
+    "The nodes were released because nobody answered whether they are still needed. "
+    "Claim them again to go on."
+)
 
 
 def resource_label(resource: str) -> str:
@@ -107,6 +113,14 @@ class ControlPage(QWidget):
         self._test_bar.setStyleSheet(YELLOW + "font-weight:bold;")
         self._test_bar.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self._test_bar)
+        self._power = QLabel()  # above the sub-tabs: it matters on each of them
+        self._power.setTextFormat(Qt.TextFormat.PlainText)
+        self._power.setWordWrap(True)
+        layout.addWidget(self._power)
+        self._hub_ahead = 0.0  # the hub's clock minus this computer's
+        self.still_here = StillHereDialog(self)
+        self.still_here.now = lambda: time.time() + self._hub_ahead
+        self.still_here.answered.connect(self._still_here_answered)
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_claim_tab(), "Claim")
         self.voicebots_page = VoiceBotsPage(hub, self.claim_session, live_game)
@@ -199,6 +213,7 @@ class ControlPage(QWidget):
 
     def shutdown(self) -> None:
         """App exit: give the claim up, waiting at most 3 s (contract §6.6)."""
+        self.still_here.ask(None)
         self._watcher.stop()
         self._publisher.close()
         self.claim_session.release_within(3)
@@ -251,6 +266,9 @@ class ControlPage(QWidget):
 
     def _on_doc(self, doc: dict[str, Any]) -> None:
         self._doc = doc
+        if doc.get("server_time"):
+            self._hub_ahead = float(doc["server_time"]) - time.time()
+        self.admin_page.show_power(doc)
         if not self._channels and doc.get("channels"):
             self._set_channels(list(doc["channels"]))
         self._render()
@@ -295,6 +313,10 @@ class ControlPage(QWidget):
 
     def _release_clicked(self) -> None:
         self._run(self.claim_session.release)
+
+    def _still_here_answered(self, yes: bool) -> None:
+        session = self.claim_session
+        self._run(session.still_here if yes else session.release_machines)
 
     def _run(self, call: Callable[[], object]) -> None:
         if self._call is not None:
@@ -359,9 +381,22 @@ class ControlPage(QWidget):
             self._banner.setText("Connection to the hub lost, retrying")
             self._banner.setStyleSheet(YELLOW)
         elif session.state == ENDED:
-            self._banner.setText(f"Your claim ended: {session.end_reason}")
-            self._banner.setStyleSheet(RED)
-        self._banner.setVisible(session.state in (RENEW_FAILING, ENDED))
+            idle = "(idle)" in session.end_reason  # the claim was only the nodes
+            self._banner.setText(
+                IDLE_RELEASED if idle else f"Your claim ended: {session.end_reason}"
+            )
+            self._banner.setStyleSheet(YELLOW if idle else RED)
+        elif session.idle_released:
+            self._banner.setText(IDLE_RELEASED)
+            self._banner.setStyleSheet(YELLOW)
+        self._banner.setVisible(session.state in (RENEW_FAILING, ENDED) or session.idle_released)
+        self.still_here.ask(session.answer_by)
+        for button in (self.still_here.yes, self.still_here.no):
+            button.setEnabled(not busy)
+        text, bad = claim_status(self._doc, session.resources)
+        self._power.setText(text)
+        self._power.setStyleSheet(RED if bad else YELLOW)
+        self._power.setVisible(bool(text))
 
         if live and session.claim and self._channel.currentText() != session.claim["channel"]:
             self._channel.setCurrentText(session.claim["channel"])

@@ -27,11 +27,13 @@ from PySide6.QtWidgets import (
 )
 
 from league_cast_assist.ui.hub_session import HubCall, HubSession
+from league_cast_assist.ui.power import clock_text, overview
 
 TIERS = ("viewer", "producer", "admin")  # "none" is the same as no row: use Remove
 SHARED = "Can use live overlays, AutoStream and POV PCs"
 GRANTS = (("leaguestream:solo", "AutoStream"), ("leaguestream:replay", "Instant replays"))
 NOT_MEMBER = "not in this server"
+HOLD_HOURS = (1, 2, 4, 8, 12, 24)
 REASON_MIN, REASON_MAX = 3, 200
 
 
@@ -89,10 +91,14 @@ class AdminPage(QWidget):
         layout.addWidget(self._build_tiers())
         layout.addWidget(self._build_grants())
         layout.addWidget(self._build_claims())
+        self._power_box = self._build_power()
+        layout.addWidget(self._power_box)
         self._testers_box = self._build_testers()
         layout.addWidget(self._testers_box)
         layout.addStretch(1)
         self._testers_box.setVisible(False)
+        self._power_box.setVisible(False)
+        self.show_power(None)
 
     # ── layout ─────────────────────────────────────────────────────────────
     def _tier_combo(self) -> QComboBox:
@@ -186,6 +192,42 @@ class AdminPage(QWidget):
         layout.addLayout(row)
         return box
 
+    def _build_power(self) -> QGroupBox:
+        box = QGroupBox("Nodes and stream server (superadmins only)")
+        layout = QVBoxLayout(box)
+        self.power_text = QLabel()
+        self.power_text.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.power_text)
+        self.hold_text = QLabel()
+        self.hold_text.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.hold_text)
+        row = QHBoxLayout()
+        self._hold_hours = QComboBox()
+        for hours in HOLD_HOURS:
+            self._hold_hours.addItem(f"{hours} hour{'s' if hours > 1 else ''}", hours)
+        self._hold = QPushButton("Switch on and keep on")
+        self._hold.clicked.connect(lambda: self._hold_for(self._hold_hours.currentData()))
+        self._unhold = QPushButton("End")
+        self._unhold.clicked.connect(lambda: self._hold_for(0))
+        for widget in (self._hold_hours, self._hold, self._unhold):
+            row.addWidget(widget)
+        row.addStretch(1)
+        layout.addLayout(row)
+        return box
+
+    def _hold_for(self, hours: int) -> None:
+        self._change("PUT", "/owner/power/hold", {"hours": hours})
+
+    def show_power(self, doc: dict[str, Any] | None) -> None:
+        """Each new resource document (contract §6.2)."""
+        self.power_text.setText(overview(doc))
+        until = ((doc or {}).get("power") or {}).get("held_until")
+        self.hold_text.setText(
+            f"Kept on until {clock_text(until)}."
+            if until
+            else "They switch on with a claim, and off 30 minutes after the last use."
+        )
+
     def _build_testers(self) -> QGroupBox:
         box = QGroupBox("Testers (test servers, superadmins only)")
         layout = QVBoxLayout(box)
@@ -239,6 +281,7 @@ class AdminPage(QWidget):
         self._run(lambda: request("GET", "/admin/claims"), self._fill_claims)
         superadmin = self._hub.client.superadmin
         self._testers_box.setVisible(superadmin)
+        self._power_box.setVisible(superadmin)
         if superadmin:
             self._run(lambda: request("GET", "/owner/testers"), self._take_testers)
 
@@ -291,6 +334,7 @@ class AdminPage(QWidget):
             self._add_role, self._remove_role, self._add_user, self._remove_user,
             self._set_role_grant, self._set_user_grant, self._remove_grant,
             self._force, self._refresh, self._add_tester, self._remove_tester,
+            self._hold, self._unhold,
         ):  # fmt: skip
             button.setEnabled(enabled)
 
@@ -490,4 +534,3 @@ class AdminPage(QWidget):
             self._filling = False
             return
         self._change("PUT", f"/owner/testers/{server_id}/{user_id}", {"shared": on})
-
