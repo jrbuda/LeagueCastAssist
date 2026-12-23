@@ -8,40 +8,86 @@
   video[hidden] { display: none; }
 </style>
 <video id="feed" muted autoplay playsinline hidden></video>
-<script src="/threeview/hls.min.js"></script>
 <script>
+const LOOK_MS = 3000;
+// Looks without a new picture before it starts over: until the first one, and after it.
+const FIRST = 4;
+const LATER = 2;
 const video = document.getElementById('feed');
-let hls = null;
+let peer = null;
+let picture = 'none';  // what LeagueCastAssist is told: none, playing or blocked
 let misses = 0;
+let still = 0;
+let received = 0;
 
 function stop() {
-  if (hls) hls.destroy();
-  hls = null;
+  if (peer) peer.close();
+  peer = null;
+  video.srcObject = null;
   video.hidden = true;  // the page is transparent now
+  still = received = 0;
 }
 
-function play() {
-  if (hls) return;
-  hls = new Hls({liveSyncDuration: 1.5, liveMaxLatencyDuration: 5});
-  hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}));
-  // The next look, a few seconds later, starts it again.
-  hls.on(Hls.Events.ERROR, (_event, error) => { if (error.fatal) stop(); });
-  hls.loadSource('/threeview/hls/index.m3u8');
-  hls.attachMedia(video);
+async function play() {
+  if (peer) return;
+  const mine = peer = new RTCPeerConnection();
+  mine.addTransceiver('video', {direction: 'recvonly'});
+  mine.ontrack = (event) => { if (mine === peer) video.srcObject = new MediaStream([event.track]); };
+  try {
+    await mine.setLocalDescription(await mine.createOffer());
+    if (mine.iceGatheringState !== 'complete') {
+      await new Promise((done) => {
+        mine.onicegatheringstatechange = () => mine.iceGatheringState === 'complete' && done();
+        setTimeout(done, 1000);
+      });
+    }
+    const answer = await fetch('/threeview/whep', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/sdp'},
+      body: mine.localDescription.sdp,
+    });
+    if (!answer.ok) throw new Error(answer.status);
+    const sdp = await answer.text();
+    if (mine === peer) await mine.setRemoteDescription({type: 'answer', sdp});
+  } catch (error) {
+    if (mine === peer) stop();  // the next look starts it again
+  }
 }
 
-video.addEventListener('playing', () => { video.hidden = !hls; });
+video.addEventListener('playing', () => { video.hidden = !peer; });
+
+// A picture that stands still, or never came although the media server agreed to send it.
+async function check() {
+  const mine = peer;
+  if (!mine || !mine.remoteDescription) return;
+  let frames = 0;
+  for (const entry of (await mine.getStats()).values()) {
+    if (entry.type === 'inbound-rtp') frames += entry.framesReceived || 0;
+  }
+  if (mine !== peer) return;
+  still = frames === received ? still + 1 : 0;
+  received = frames;
+  if (!still) picture = 'playing';
+  else if (still >= (received ? LATER : FIRST)) {
+    picture = received || mine.connectionState === 'connected' ? 'none' : 'blocked';
+    stop();
+  }
+}
 
 async function look() {
+  await check();
   let live = false;
   try {
-    const answer = await fetch('/threeview/live', {cache: 'no-store'});
+    const answer = await fetch(`/threeview/live?picture=${picture}`, {cache: 'no-store'});
     live = answer.ok && (await answer.json()).live;
   } catch (error) { /* LeagueCastAssist was closed */ }
   misses = live ? 0 : misses + 1;
   if (live) play();
-  else if (misses > 1) stop();  // one bad answer does not take a good picture off the air
-  setTimeout(look, 3000);
+  else if (misses > 1) {  // one bad answer does not take a good picture off the air
+    stop();
+    picture = 'none';
+  }
+  setTimeout(look, LOOK_MS);
 }
 
 look();
