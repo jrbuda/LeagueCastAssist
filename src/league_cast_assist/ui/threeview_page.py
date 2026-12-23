@@ -630,6 +630,8 @@ class ThreeViewPage(QWidget):
             trouble
             or "Add this as a Browser Source, 1920 × 1080: "
             + page_address(self._settings().threeview.port)
+            # OBS tries less and less often when it was opened long before LeagueCastAssist.
+            + "\nNo picture? Click Refresh on this source in OBS."
         )
         self.address.setStyleSheet(ERROR if trouble else "")
         self.copy.setEnabled(not self.feed_server.error)

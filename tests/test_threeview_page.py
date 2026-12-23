@@ -435,6 +435,7 @@ def test_an_unknown_state_attaches_nothing(page, portal) -> None:  # noqa: ANN00
 def test_the_obs_address(page, settings) -> None:  # noqa: ANN001
     settings.threeview.port = 38999
     page.render_all()
+    assert "38999/threeview\n" in page.address.text() and "Click Refresh" in page.address.text()
     page.copy.click()
     assert QGuiApplication.clipboard().text() == "http://127.0.0.1:38999/threeview"
     page.feed_server.error = "Port 38999 is taken"
