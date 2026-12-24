@@ -166,6 +166,8 @@ class MatchStateReducer:
             self._state.phase = "InProgress"
             self._state.source = "liveclient"
             self._state.status = "Live game data connected"
+            me = payload.get("activePlayer")  # a spectator gets {"error": ...} here
+            self._state.playing = isinstance(me, dict) and bool(me) and "error" not in me
 
         players = payload.get("allPlayers")
         if not isinstance(players, list):
