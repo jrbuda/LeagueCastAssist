@@ -62,16 +62,16 @@ class SettingsDialog(QDialog):
 
         self._tabs = QTabWidget()
         self._tabs.setObjectName("SettingsTabs")
-        self._tabs.addTab(self._build_assets_tab(), "Assets")
+        self._tabs.addTab(self._build_assets_tab(), "Game data")
         self._tabs.addTab(self._build_interface_tab(state), "Interface")
         self._tabs.addTab(self._build_music_tab(), "Music")
-        self._tabs.addTab(self._build_focus_tab(), "Focus")
+        self._tabs.addTab(self._build_focus_tab(), "Auto-switch")
         self._tabs.addTab(self._build_telestrator_tab(), "Telestrator")
-        self._tabs.addTab(self._build_catalog_tab(), "Media Server")
+        self._tabs.addTab(self._build_catalog_tab(), "Music library")
         self._hub = hub
         if hub is not None:
             self._hub_tab = self._build_hub_tab()
-            self._tabs.addTab(self._hub_tab, "Hub")
+            self._tabs.addTab(self._hub_tab, "Account")
             self._role_buttons.role_changed.connect(self._show_hub_tab)
             self._show_hub_tab()
             hub.changed.connect(self._refresh_hub)
@@ -94,18 +94,21 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(page)
         layout.setSpacing(8)
 
-        layout.addWidget(QLabel("Asset Loading"))
-        self._local_assets = QRadioButton("Download assets locally")
-        self._remote_assets = QRadioButton("Use internet assets directly")
+        layout.addWidget(QLabel("Pictures of champions, abilities and items"))
+        self._local_assets = QRadioButton("Keep them on this PC: faster during a stream")
+        self._remote_assets = QRadioButton(
+            "Load them from the internet every time: uses no disk space"
+        )
         self._local_assets.setChecked(self.settings.assets.mode == "local")
         self._remote_assets.setChecked(self.settings.assets.mode == "remote")
         layout.addWidget(self._local_assets)
         layout.addWidget(self._remote_assets)
 
         download_row = QHBoxLayout()
-        self._download_all_button = QPushButton("Download All In-Game Data")
+        self._download_all_button = QPushButton("Download everything now")
         self._download_all_button.setToolTip(
-            "Download CDragon data and icons needed to render any champion in a later game."
+            "LCA downloads what a match needs when it needs it. This gets every champion "
+            "and item at once, so nothing has to load during a stream."
         )
         self._download_all_button.clicked.connect(self._download_all_in_game_data)
         download_row.addWidget(self._download_all_button)
@@ -135,7 +138,9 @@ class SettingsDialog(QDialog):
         role_layout.addWidget(self._role_buttons)
         layout.addWidget(role_box)
 
-        self._hover_to_describe = QCheckBox("Show ability/item details on hover")
+        self._hover_to_describe = QCheckBox(
+            "Point at an ability or item to see what it does, without a click"
+        )
         self._hover_to_describe.setChecked(self.settings.ui.hover_to_describe)
         layout.addWidget(self._hover_to_describe)
 
@@ -144,11 +149,11 @@ class SettingsDialog(QDialog):
         self._blue_team.setPlaceholderText(state.blue_team.display_name)
         self._red_team = QLineEdit(self.settings.team_name_overrides.get("red", ""))
         self._red_team.setPlaceholderText(state.red_team.display_name)
-        form.addRow("Blue team override", self._blue_team)
-        form.addRow("Red team override", self._red_team)
+        form.addRow("Blue team name", self._blue_team)
+        form.addRow("Red team name", self._red_team)
         layout.addLayout(form)
 
-        players_box = QGroupBox("Player name overrides")
+        players_box = QGroupBox("Player names")
         players_layout = QVBoxLayout(players_box)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -161,14 +166,14 @@ class SettingsDialog(QDialog):
             self._player_edits[player.stable_key] = edit
             inner_layout.addRow(player.display_name, edit)
         if not state.players:
-            empty = QLabel("Player overrides appear once a game is detected.")
+            empty = QLabel("The players appear here once a match is open.")
             empty.setObjectName("Muted")
             inner_layout.addRow(empty)
         scroll.setWidget(inner)
         players_layout.addWidget(scroll)
         layout.addWidget(players_box, 1)
 
-        hint = QLabel("Leave override fields blank to use League-provided names.")
+        hint = QLabel("Leave a name empty to use the one from League.")
         hint.setObjectName("Muted")
         layout.addWidget(hint)
         return page
@@ -189,26 +194,19 @@ class SettingsDialog(QDialog):
 
         self._volume_curve = QComboBox()
         for value, label in (
-            ("linear", "Linear (old behaviour)"),
+            ("linear", "Linear"),
             ("squared", "Squared"),
-            ("db40", "dB −40 (recommended)"),
-            ("db60", "dB −60 (gentlest)"),
+            ("db40", "Natural (recommended)"),
+            ("db60", "Natural, finest at low volume"),
         ):
             self._volume_curve.addItem(label, value)
         index = self._volume_curve.findData(self.settings.music.volume_curve)
         self._volume_curve.setCurrentIndex(index if index >= 0 else 2)
         self._volume_curve.setToolTip(
-            "How far the volume slider travels. dB curves move slowly at the "
-            "bottom of the range, which is where the ear is most sensitive."
+            "How fast the music gets louder along the slider. The natural ones move "
+            "slowly at the quiet end, where the ear is most sensitive."
         )
-        playback.addRow("Volume curve", self._volume_curve)
-        curve_note = QLabel(
-            "Experimental: switch curves with a track playing to compare by ear. "
-            "The chosen curve becomes the default once we collapse the list."
-        )
-        curve_note.setObjectName("Muted")
-        curve_note.setWordWrap(True)
-        playback.addRow("", curve_note)
+        playback.addRow("Volume slider feel", self._volume_curve)
 
         fade_row = QWidget()
         fade_layout = QHBoxLayout(fade_row)
@@ -226,17 +224,17 @@ class SettingsDialog(QDialog):
         playback.addRow("", fade_row)
 
         self._autoplay = QCheckBox(
-            "Continue with the shuffled library after a one-tap track"
+            "Go on with random tracks after a one-tap track"
         )
         self._autoplay.setChecked(self.settings.music.autoplay_after_manual)
         playback.addRow("", self._autoplay)
 
-        self._overlay = QCheckBox("Show the 500×200 OBS \u201cNow Playing\u201d window")
+        self._overlay = QCheckBox("Show the \u201cNow Playing\u201d window for OBS (500×200)")
         self._overlay.setChecked(self.settings.music.overlay_enabled)
         playback.addRow("", self._overlay)
         overlay_note = QLabel(
-            "OBS Window Capture sources point at this window by title, so turning "
-            "it off leaves them blank until it is switched back on."
+            "In OBS, add a Window Capture of this window to show the song on stream. "
+            "While it is off, that source stays empty."
         )
         overlay_note.setObjectName("Muted")
         overlay_note.setWordWrap(True)
@@ -253,21 +251,14 @@ class SettingsDialog(QDialog):
         self._stream_only.setChecked(self.settings.music.stream_only)
         playback.addRow("", self._stream_only)
         stream_note = QLabel(
-            "Stream-only needs a virtual audio device: VB-Cable, Voicemod or "
-            "NVIDIA Broadcast. The app picks one automatically when it finds it; "
-            "in OBS use Audio Output Capture on the matching device."
+            "This needs a virtual audio device, such as the free VB-Cable. LCA picks it by "
+            "itself; in OBS, add an Audio Output Capture of the same device. Choose the "
+            "device on the Music page."
         )
         stream_note.setObjectName("Muted")
         stream_note.setWordWrap(True)
         playback.addRow("", stream_note)
 
-        note = QLabel(
-            "The output device and the \u201csend to stream only\u201d switch live on the "
-            "Music page. Unticked, the music also plays on your default output."
-        )
-        note.setObjectName("Muted")
-        note.setWordWrap(True)
-        playback.addRow("", note)
         layout.addWidget(playback_box)
 
         folder_box = QGroupBox("Media folder")
@@ -300,7 +291,10 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(page)
         layout.setSpacing(8)
 
-        idle_box = QGroupBox("When no game is running")
+        intro = QLabel("LCA can switch to the right page by itself, so your hands stay free.")
+        intro.setObjectName("Muted")
+        layout.addWidget(intro)
+        idle_box = QGroupBox("When no match is running")
         idle = QVBoxLayout(idle_box)
         self._show_music_when_idle = QCheckBox("Show the Music page")
         self._show_music_when_idle.setChecked(self.settings.focus.show_music_when_idle)
@@ -314,13 +308,13 @@ class SettingsDialog(QDialog):
         self._idle_delay.setValue(int(self.settings.focus.idle_return_delay_seconds))
         self._idle_delay.setSuffix(" s")
         self._idle_delay.setToolTip(
-            "Grace period so loading screens and reconnects do not switch pages."
+            "So that a loading screen or a reconnect does not switch the page"
         )
-        idle_form.addRow("Return to music after", self._idle_delay)
+        idle_form.addRow("Wait this long first", self._idle_delay)
         idle.addLayout(idle_form)
         layout.addWidget(idle_box)
 
-        game_box = QGroupBox("When a game is detected")
+        game_box = QGroupBox("When a match starts")
         game = QVBoxLayout(game_box)
         self._show_match_in_game = QCheckBox("Show the Match page")
         self._show_match_in_game.setChecked(self.settings.focus.show_match_in_game)
@@ -330,10 +324,10 @@ class SettingsDialog(QDialog):
         game.addWidget(self._raise_match_in_game)
         layout.addWidget(game_box)
 
-        auto_box = QGroupBox("Automatic playback")
+        auto_box = QGroupBox("Break music")
         auto = QVBoxLayout(auto_box)
         auto_row = QHBoxLayout()
-        self._auto_start = QCheckBox("Start music automatically when a game ends, after")
+        self._auto_start = QCheckBox("Start music by itself when a match ends, after")
         self._auto_start.setChecked(self.settings.music.auto_start_on_game_end)
         auto_row.addWidget(self._auto_start)
         self._auto_start_delay = QSpinBox()
@@ -344,8 +338,8 @@ class SettingsDialog(QDialog):
         auto_row.addStretch(1)
         auto.addLayout(auto_row)
         auto_hint = QLabel(
-            "Music starts with the same weighted pick as Start Break, and is cancelled "
-            "if a new game starts first."
+            "The same as pressing Start Break on the Music page. If a new match starts "
+            "first, nothing plays."
         )
         auto_hint.setObjectName("Muted")
         auto_hint.setWordWrap(True)
@@ -360,7 +354,7 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(page)
         layout.setSpacing(8)
 
-        identity = QGroupBox("Room identity")
+        identity = QGroupBox("Your name in the room")
         identity_form = QFormLayout(identity)
         self._producer_name = QLineEdit(self.settings.telestrator.producer_name)
         self._producer_name.setPlaceholderText("blank → producer1, producer2, …")
@@ -370,8 +364,8 @@ class SettingsDialog(QDialog):
         )
         identity_form.addRow("Producer name", self._producer_name)
         identity_note = QLabel(
-            "Both producers and commentators can message the room. The relay "
-            "numbers duplicate names instead of refusing the second person."
+            "The name others see beside your messages. When two people use the same "
+            "name, they get a number."
         )
         identity_note.setObjectName("Muted")
         identity_note.setWordWrap(True)
@@ -424,18 +418,15 @@ class SettingsDialog(QDialog):
             self.settings.telestrator.message_hide_from_capture
         )
         self._message_capture.setToolTip(
-            "Uses the Windows capture-exclusion flag. The card is visible on the "
-            "monitor but should not appear in OBS, Game Capture or a display "
-            "capture. Turn it off if you deliberately want messages on stream."
+            "You see the card on your screen, but OBS does not record it. "
+            "Turn this off if you want messages on the stream."
         )
         notice_layout.addWidget(self._message_capture)
         layout.addWidget(notice)
 
         note = QLabel(
-            "This choice is local to each PC: a producer can use the detached "
-            "window while a commentator in-game uses the corner card. The "
-            "Messages tab in the Telestrator page has a live switch and a Preview "
-            "button for comparing the styles."
+            "This is only for this PC. To try the styles, use Preview on the "
+            "Messages tab of the Telestrator page."
         )
         note.setObjectName("Muted")
         note.setWordWrap(True)
@@ -459,27 +450,26 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(page)
         layout.setSpacing(8)
 
-        form = QFormLayout()
+        server = QGroupBox("Advanced: change these only when somebody tells you to")
+        form = QFormLayout(server)
         self._catalog_url = QLineEdit(self.settings.catalog.base_url)
         self._catalog_url.setPlaceholderText("https://lca.budaslounge.com")
-        form.addRow("Media server URL", self._catalog_url)
+        form.addRow("Server address", self._catalog_url)
         self._catalog_manifest = QLineEdit(self.settings.catalog.manifest)
         self._catalog_manifest.setPlaceholderText("music/manifest.json")
-        form.addRow("Manifest file", self._catalog_manifest)
-        layout.addLayout(form)
+        form.addRow("Track list file", self._catalog_manifest)
 
-        self._sync_on_launch = QCheckBox("Check the library on launch")
+        self._sync_on_launch = QCheckBox("Look for new music when LCA starts")
         self._sync_on_launch.setChecked(self.settings.catalog.sync_on_launch)
         self._sync_on_launch.setToolTip(
-            "Fetches the manifest at startup and downloads only what changed. "
-            "Deferred automatically while a game is running."
+            "Downloads only what is new or changed. While a match is running it waits."
         )
         layout.addWidget(self._sync_on_launch)
 
         hint = QLabel(
-            "Tracks and artwork download from the central library and are "
-            "verified by hash. Files removed from the library are moved to "
-            "assets/media/_orphaned instead of being deleted."
+            "Everyone gets the same tracks and artwork from one shared library. "
+            "A track that is taken out of it is not deleted here: it moves to "
+            "assets/media/_orphaned."
         )
         hint.setObjectName("Muted")
         hint.setWordWrap(True)
@@ -487,10 +477,10 @@ class SettingsDialog(QDialog):
 
         row = QHBoxLayout()
         self._sync_now = QPushButton("Sync now")
-        self._sync_now.setToolTip("Force a manifest check and download right away.")
+        self._sync_now.setToolTip("Saves these settings and looks for new music right away")
         self._sync_now.clicked.connect(self._request_sync_now)
         row.addWidget(self._sync_now)
-        self._media_button = QPushButton("Download / verify media…")
+        self._media_button = QPushButton("Check and repair files…")
         self._media_button.clicked.connect(self._open_media_dialog)
         row.addWidget(self._media_button)
         open_folder = QPushButton("Open media folder")
@@ -499,6 +489,7 @@ class SettingsDialog(QDialog):
         row.addStretch(1)
         layout.addLayout(row)
 
+        layout.addWidget(server)
         self._media_status = QLabel(f"Local folder: {media_root(self.settings)}")
         self._media_status.setObjectName("Muted")
         self._media_status.setWordWrap(True)
@@ -527,8 +518,8 @@ class SettingsDialog(QDialog):
         server_layout.setContentsMargins(0, 0, 0, 0)
         self._hub_server = QComboBox()
         self._hub_server.activated.connect(self._hub_server_picked)
-        server_layout.addRow("Server", self._hub_server)
-        self._hub_server_note = QLabel("Release your claim first")
+        server_layout.addRow("Discord server", self._hub_server)
+        self._hub_server_note = QLabel("Release your claim on the Control tab to change this.")
         self._hub_server_note.setObjectName("Muted")
         server_layout.addRow("", self._hub_server_note)
         layout.addWidget(self._hub_server_row)
@@ -542,6 +533,18 @@ class SettingsDialog(QDialog):
         note.setObjectName("Muted")
         note.setWordWrap(True)
         layout.addWidget(note)
+
+        advanced = QGroupBox("Advanced")
+        feed = QFormLayout(advanced)
+        self._threeview_port = QSpinBox()
+        self._threeview_port.setRange(1024, 65535)
+        self._threeview_port.setValue(self.settings.threeview.port)
+        self._threeview_port.setToolTip(
+            "Part of the three-lane view's address in OBS. Change it only when another "
+            "program on this PC uses it, and copy the new address to OBS."
+        )
+        feed.addRow("Three-lane view port", self._threeview_port)
+        layout.addWidget(advanced)
         layout.addStretch(1)
         return page
 
@@ -775,6 +778,8 @@ class SettingsDialog(QDialog):
         telestrator.message_popup_corner = str(self._message_corner.currentData())
         telestrator.message_popup_seconds = int(self._message_seconds.value())
         telestrator.message_hide_from_capture = self._message_capture.isChecked()
+        if self._hub is not None:
+            self.settings.threeview.port = self._threeview_port.value()
         self.settings.first_launch_complete = True
 
     @property

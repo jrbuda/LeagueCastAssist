@@ -138,6 +138,14 @@ class HubSettings(BaseModel):
     server: str | None = None
 
 
+class ThreeViewSettings(BaseModel):
+    """The three-lane view. The feed for OBS is served on this PC only, on ``port``."""
+
+    port: int = Field(default=38070, ge=1024, le=65535)
+    players: list[str] = Field(default_factory=list)  # the last friends list
+    trim_seconds: float = Field(default=0.0, ge=-10, le=10)
+
+
 class AppSettings(BaseModel):
     assets: AssetSettings = Field(default_factory=AssetSettings)
     polling: PollingSettings = Field(default_factory=PollingSettings)
@@ -148,6 +156,7 @@ class AppSettings(BaseModel):
     catalog: CatalogSettings = Field(default_factory=CatalogSettings)
     telestrator: TelestratorSettings = Field(default_factory=TelestratorSettings)
     hub: HubSettings = Field(default_factory=HubSettings)
+    threeview: ThreeViewSettings = Field(default_factory=ThreeViewSettings)
     first_launch_complete: bool = False
     last_seen_version: str = ""
     player_name_overrides: dict[str, str] = Field(default_factory=dict)

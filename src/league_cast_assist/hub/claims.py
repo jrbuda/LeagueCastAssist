@@ -24,6 +24,22 @@ RENEW_FAILING = "renew_failing"
 ENDED = "ended"
 
 
+def needs_machines(resource: str) -> bool:
+    """Whether a claim on it switches the nodes or the stream server on (contract §11.6)."""
+    return resource.split(":", 1)[0] in ("autostream", "threeview", "pov-node")
+
+
+def resource_label(resource: str) -> str:
+    """What people call it."""
+    kind, _, name = resource.partition(":")
+    return {
+        "voicebots": "VoiceBots",
+        "overlay": "Overlay",
+        "autostream": "AutoStream",
+        "threeview": "Three-lane view",
+    }.get(kind, name)
+
+
 class ClaimSession:
     """One claim at a time. ``on_change`` is called, from any thread, after every change."""
 
@@ -42,6 +58,7 @@ class ClaimSession:
         self.state = NONE
         self.claim: dict[str, Any] | None = None
         self.end_reason = ""
+        self.idle_released = False  # the hub took the nodes back: nobody answered (§6.4)
         self._tokens: dict[str, str] = {}
         self._every = RENEW_EVERY
         self._last_good = 0.0
@@ -78,11 +95,32 @@ class ClaimSession:
         tokens = self._tokens
         return tokens.get(service) if self.live else None
 
+    @property
+    def answer_by(self) -> int | None:
+        """Until when the holder must say that the nodes are still needed."""
+        return self.claim.get("answer_by") if self.live and self.claim else None
+
     # ── changing it ────────────────────────────────────────────────────────
+    def still_here(self) -> None:
+        """The holder still needs the nodes."""
+        with self._lock:
+            claim_id = self._require_live()
+            try:
+                self._adopt(self._client.request("POST", f"/claims/{claim_id}/still-here"))
+            except HubError as exc:
+                if exc.code == "claim_ended":
+                    self._end(exc.detail)
+                raise
+
+    def release_machines(self) -> None:
+        """Gives back what keeps machines on; the rest of the claim stays."""
+        self.change([], [r for r in self.resources if needs_machines(r)])
+
     def create(self, channel: str, resources: list[str]) -> None:
         with self._lock:
             if self.live:
                 raise HubError(0, "already_claimed", "Release your claim first.")
+            self.idle_released = False
             body = {"channel": channel, "resources": resources}
             try:
                 self._adopt(self._client.request("POST", "/claims", json=body))
@@ -97,6 +135,7 @@ class ClaimSession:
     def change(self, add: list[str], remove: list[str]) -> None:
         with self._lock:
             claim_id = self._require_live()
+            self.idle_released = False
             body = {"add": add, "remove": remove}
             try:
                 reply = self._client.request("PATCH", f"/claims/{claim_id}", json=body)
@@ -145,8 +184,12 @@ class ClaimSession:
                 return
             if now < self._next_at:
                 return
+            before = {r for r in self.resources if needs_machines(r)}
             try:
-                self._adopt(self._client.request("POST", f"/claims/{self.claim['id']}/renew"))
+                reply = self._client.request("POST", f"/claims/{self.claim['id']}/renew")
+                if before - set(reply["claim"]["resources"]):  # only the hub's question does this
+                    self.idle_released = True
+                self._adopt(reply)
             except HubError as exc:
                 if not exc.transient:
                     self._end(exc.detail)

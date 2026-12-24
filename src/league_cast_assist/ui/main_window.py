@@ -221,9 +221,22 @@ class MainWindow(QMainWindow):
         self._telestrator_page = TelestratorPage(self._settings)
         self._tabs.addTab(self._telestrator_page, "Telestrator")
         self._control_page = ControlPage(
-            self._hub, live_game=lambda: self._state.source == "liveclient"
+            self._hub,
+            live_game=lambda: self._state.source == "liveclient",
+            settings=lambda: self._settings,  # the settings dialog replaces them
+            save_settings=lambda: save_settings(self._settings),
         )
         self._tabs.addTab(self._control_page, "Control")
+        for page, text in (
+            (self._match_page, "Players, items and graphs of the match on this PC"),
+            (
+                self._music_page,
+                "Break music for the stream. Drag this tab out to give it its own window.",
+            ),
+            (self._telestrator_page, "Casters draw on the game, and it shows on the stream"),
+            (self._control_page, "Everything that runs on our servers and on Twitch"),
+        ):
+            self._tabs.setTabToolTip(self._tabs.indexOf(page), text)
         self._tabs.setCurrentIndex(0)
         self._tabs.currentChanged.connect(self._on_tab_changed)
         self._tabs.page_detached.connect(self._on_page_detached)
@@ -231,16 +244,20 @@ class MainWindow(QMainWindow):
 
         self._status_pill = QLabel("Starting")
         self._status_pill.setObjectName("StatusPillIdle")
+        self._status_pill.setToolTip(
+            "LCA reads the match from the League client on this PC. "
+            "It connects by itself when League is open."
+        )
         header.addWidget(self._status_pill)
         header.addStretch(1)
 
         self._refresh_button = QPushButton("Refresh")
-        self._refresh_button.setToolTip("Poll Riot local APIs immediately")
+        self._refresh_button.setToolTip("Read the match from the League client again now")
         self._refresh_button.clicked.connect(self._refresh_now)
         header.addWidget(self._refresh_button)
 
         settings = QPushButton("Settings")
-        settings.setToolTip("Assets, focus behaviour, music and media server")
+        settings.setToolTip("Your role, music, automatic page switching and your account")
         settings.clicked.connect(self.open_settings)
         header.addWidget(settings)
         root_layout.addLayout(header)
@@ -302,9 +319,12 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self._auto_update_action)
 
         file_menu.addSeparator()
-        dock_action = QAction("Dock Music Page", self)
+        dock_action = QAction("Put Music Back in This Window", self)
         dock_action.triggered.connect(self._dock_music)
         file_menu.addAction(dock_action)
+        file_menu.aboutToShow.connect(  # only of use while it has its own window
+            lambda: dock_action.setVisible(self._tabs.is_detached(self._music_page))
+        )
 
         overlay_action = QAction("Show OBS Now Playing Window", self)
         overlay_action.setCheckable(True)
@@ -313,7 +333,7 @@ class MainWindow(QMainWindow):
         self._overlay_action = overlay_action
         file_menu.addAction(overlay_action)
 
-        media_action = QAction("Music Media…", self)
+        media_action = QAction("Download Music…", self)
         media_action.triggered.connect(self.open_media_download)
         file_menu.addAction(media_action)
 
@@ -468,6 +488,7 @@ class MainWindow(QMainWindow):
         self._state = state
         self._match_page.update_state(state)
         self._control_page.voicebots_page.on_match_state(state)
+        self._control_page.threeview_page.on_match_state(state)
         self.statusBar().showMessage(state.status)
 
         if self._debug_simulation_active or state.source == "debug":
@@ -1251,6 +1272,7 @@ class MainWindow(QMainWindow):
                 *self._control_page.voicebots_page.workers,
                 *self._control_page.overlay_page.workers,
                 *self._control_page.autostream_page.workers,
+                *self._control_page.threeview_page.workers,
                 *self._control_page.nodes_page.workers,
             )
             if thread is not None and thread.isRunning()
@@ -1261,6 +1283,7 @@ class MainWindow(QMainWindow):
         self._control_page.voicebots_page.shutdown()  # or its polling would never let go
         self._control_page.overlay_page.shutdown()
         self._control_page.autostream_page.shutdown()
+        self._control_page.threeview_page.shutdown()
         self._control_page.nodes_page.shutdown()
         if self._debug_data_worker is not None:
             self._debug_data_worker.cancel()

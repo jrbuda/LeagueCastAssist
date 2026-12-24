@@ -8,9 +8,11 @@ Type=simple
 User=bots
 WorkingDirectory=/home/bots/LeagueCastAssistServer/hub
 EnvironmentFile=/etc/lca-hub.env
-ExecStart=/home/bots/LeagueCastAssistServer/hub/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 38060 --no-access-log
+# LCA and the portal keep a stream open. Without a limit the hub waits for them when it stops.
+ExecStart=/home/bots/LeagueCastAssistServer/hub/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 38060 --no-access-log --timeout-graceful-shutdown 3
 Restart=on-failure
 RestartSec=3
+TimeoutStopSec=10
 
 [Install]
 WantedBy=multi-user.target

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QFormLayout, QLabel, QVBoxLayout, QWidget
 
 from league_cast_assist.hub.errors import HubError
 from league_cast_assist.overlay.publisher import OverlayPublisher
+from league_cast_assist.ui.hints import TODO, muted
 from league_cast_assist.ui.hub_session import HubCall
 
 POLL_MS = 5000
@@ -27,17 +28,24 @@ class OverlayPage(QWidget):
         self._health_channel: str | None = None
 
         layout = QVBoxLayout(self)
-        self.hint = QLabel("Claim the Overlay on the Claim tab to publish the game to viewers.")
-        self.hint.setObjectName("Muted")
+        layout.addWidget(
+            muted(
+                "Lets viewers hover over the champions on Twitch to see their details. "
+                "While you hold the claim, LCA sends the game by itself: there is nothing to "
+                "set here."
+            )
+        )
+        self.hint = QLabel("To use this, tick Overlay on the Claim tab first.")
+        self.hint.setStyleSheet(TODO)
         self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
         form = QFormLayout()
         self.channel, self.publishing, self.last, self.relay = (QLabel() for _ in range(4))
         for title, label in (
             ("Twitch channel", self.channel),
-            ("Publishing", self.publishing),
-            ("Last publish", self.last),
-            ("Relay", self.relay),
+            ("Sending", self.publishing),
+            ("Last sent", self.last),
+            ("Overlay server", self.relay),
         ):
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True)

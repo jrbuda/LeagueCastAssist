@@ -398,7 +398,7 @@ class MatchGraph(QWidget):
             painter.drawText(
                 self.rect(),
                 Qt.AlignmentFlag.AlignCenter,
-                "Graph will populate in game",
+                "The graph fills in during a match",
             )
             return
 
@@ -495,7 +495,7 @@ class MatchGraph(QWidget):
             painter.drawText(
                 self.rect(),
                 Qt.AlignmentFlag.AlignCenter,
-                "Graph will populate in game",
+                "The graph fills in during a match",
             )
             return
 

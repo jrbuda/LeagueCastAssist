@@ -40,6 +40,27 @@ def spectator_seconds(game_time: float, polled_at: float, now: float) -> float:
     return game_time + (now - polled_at)
 
 
+def clock_report(state: MatchState, now: float, trim: float) -> dict[str, float] | None:
+    """What the three-lane view needs to match this PC's game (contract §11.3).
+
+    None without a running game, or while the League client does not say which match it is.
+    """
+    game_time, polled_at = state.game_time_seconds, state.game_time_polled_at
+    if state.source == "debug" or state.match_id is None or game_time is None or polled_at is None:
+        return None
+    age = now - polled_at
+    if age > FRESH_FOR:
+        return None
+    if state.game_stalled:
+        age = 0.0  # a paused clock still shows what it showed
+    return {
+        "match_id": state.match_id,
+        "game_time": round(max(0.0, game_time), 3),
+        "age_ms": round(max(0.0, age) * 1000),
+        "trim": trim,
+    }
+
+
 class SpectatorClock:
     """Follows the game client's clock and notices when it moves to another game."""
 
