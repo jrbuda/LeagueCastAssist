@@ -4,8 +4,8 @@ How to run a broadcast from the **Control** tab in LeagueCastAssist (LCA).
 
 ## Before the first show
 
-1. Choose the role **Producer** (or **Both**) when LCA asks, or later in Settings. Casters do not
-   see the Control tab and do not need to sign in.
+1. Choose the role **Producer** (or **Both**) when LCA asks, or later in Settings → Interface. Casters do
+   not see the Control tab and do not need to sign in.
 2. Press **Sign in with Discord** and finish in the browser. You stay signed in.
 3. What you can use depends on your roles in The Archives. If something is missing, ask an admin.
 
@@ -17,94 +17,127 @@ A claim means: "I am producing this channel now." While you hold it, nobody else
 you claimed.
 
 1. Open **Control → Claim** and pick the **Twitch channel**.
-2. Tick what you need, then press **CLAIM**.
+2. Tick what you need, then press **Claim**.
 
 | Tick | For |
 |---|---|
-| VoiceBots | the voice relays of both teams |
-| Overlay | the champion overlay viewers see on Twitch |
-| AutoStream | a stream that runs by itself; also tick **one node** |
-| Three-lane view | three players at once; also tick **three nodes** |
+| VoiceBots | lets the casters hear the teams' Discord voice, delayed to match the game |
+| Overlay | what viewers can hover over on Twitch |
+| AutoStream | a stream that runs by itself, without your OBS. Uses one node |
+| Three-lane view | three players' screens side by side in your OBS. Uses three nodes |
 
+- **Nodes** are the PCs that watch the match. LCA picks them for you.
 - You get everything you ticked or nothing. If someone else holds one, LCA says who and on which
   channel.
 - AutoStream and the three-lane view cannot run at the same time.
-- To add or drop something later, change the ticks and press **Update**.
-- Press **RELEASE** when you are done. Closing LCA releases it too.
+- To add or drop something later, change the ticks and press **Save changes**.
+- Press **Release all** when you are done. Closing LCA releases it too. A stream that is running keeps
+  running.
 
-**If the connection drops**, a yellow bar says *Connection to the hub lost, retrying*. You have 90
-seconds. After that the claim ends, a red bar says why, and you claim again. A running autostream or
-relay does not stop because a claim ended.
+**If the connection drops**, LCA says *Connection to the hub lost, retrying*. You have 90 seconds. After
+that the claim ends, LCA says why, and you claim again.
+
+### The machines start and stop by themselves
+
+The nodes and the stream server are off when nobody needs them. Your claim starts them, which takes a few
+minutes, so **claim early**. LCA shows *Starting up* until they are ready.
+
+After an hour without a game or a stream, LCA asks whether you still use the nodes. Without an answer
+within five minutes only the nodes are released; the rest of your claim stays.
 
 ## VoiceBots
 
-Each team has its own relay, from its **Team channel** to its **Output channel**.
+Each team has its own bots. They listen to the team's voice channel and play it in the casters' channel.
 
-1. Check both channels. They can only be changed while that relay is stopped.
-2. Press **Start all**, or **Start** on one team.
-3. Check that each team shows **LIVE** or **MUTED** as you expect. During a game, **Unmute** asks
-   first.
-
-**Reset** throws away audio that is still waiting to be played.
+1. Check **Listens to (team)** and **Plays in (casters)**. They can only be changed while the bots of that
+   team are stopped.
+2. Press **Start all**, or start one team.
+3. Check that each team shows **LIVE** or **MUTED** as you expect. During a game, unmuting asks first.
 
 ### Set the delay
 
-Team voice has to match the spectator picture, and the delay is not always the same. With the
-spectator game open on your PC:
+The voice has to match the spectator picture, and that delay is not always the same. With the spectator
+game open on your PC:
 
 1. In **Sync clocks**, type a time the live game is about to reach, such as `12:34`.
-2. Press **Send** at the moment the live game reaches it.
+2. Press **Set delay from clocks** at the moment the live game reaches it.
 
-LCA reads the spectator clock itself and sets the delay for both relays. After a pause, wait until
-both games run again. LCA shows *Sync again* when the clocks no longer match. You can also type the
-delay by hand and press **Set delay**. A new game clears the clocks, not the delay.
+LCA reads the spectator clock itself and sets the delay for both teams. Do not do this while the live game
+is paused: wait until both games run again. LCA shows *Sync again* when the clocks no longer match. You can
+also type the delay by hand and press **Set delay**. A new game clears the clocks, not the delay.
 
 ## Overlay
 
-Claim the Overlay and leave LCA running on the PC that has the game open. It sends the match by
-itself. The tab should show **Publishing: On** and **Relay: Receiving**.
+Claim the Overlay and leave LCA running on the PC that has the game open. It sends the game by itself. The
+tab should say that the overlay server is **Receiving**.
 
 ## AutoStream
 
 One node joins a match by tournament code, watches it with the automatic camera, and streams it. You
-need the AutoStream permission, which an admin gives.
+need the AutoStream permission, which an admin gives on the Admin tab.
 
-> **Start autostream goes live on Twitch at once**, with the Starting scene.
+> **Start autostream goes live on Twitch at once.**
 
-1. Claim **AutoStream** and one node.
-2. Enter the tournament **Code**, the **Node**, the number of **Maps**, and a title if you want one.
+1. Claim **AutoStream**.
+2. Enter the **Tournament code**, the **Games to stream**, and a **Stream title** if you want one.
 3. Press **Start autostream**.
-4. Fill in the team names, score and best-of, then press **Show teams**. Do this again after every
+4. Fill in the team names, scores and best-of, then press **Show teams**. Do this again after every
    game. When teams change sides, press **Swap sides** first.
 
-The scenes follow the match: Starting → Waiting → Game → Break, and Ending after the last map. The
-draft is the exception: press **Draft** when it begins. It goes away by itself when champion select
-starts. Any other scene you pick stays until you press **Auto**.
+The scenes change by themselves. The draft is the exception: press its scene when it begins. Any other
+scene you press stays until you press **Auto**.
 
-If a series ends early, such as 2–0 in a best of 3, press **Stop autostream**. It would otherwise
+If a series ends early, such as 2–0 in a best of three, press **Stop autostream**. It would otherwise
 wait for the next game.
+
+## Three-lane view
+
+Three nodes watch the same match, each following one player, and you get one picture for your OBS. The
+nodes join through a **friend who plays in the match**. The tab leads you through it:
+
+1. **Players**: enter Riot IDs, one per line (`Name#TAG`), or press **Fill from game** when the match is
+   open on your PC. One player is enough, but more is safer.
+2. **Friends**: press **Send friend requests**. Do this well before the match: each player has to accept.
+3. **Join the match**: press it once the match has started. The lobby must allow **all** spectators.
+4. **Choose the players** for the three lanes.
+5. **Start the picture**. Open the same match on your own PC as a spectator: LCA lines the three screens up
+   with your game. If it says *Out of sync*, press **Sync now**.
+6. **Add it to OBS**, only once: press **Copy OBS address** and add it as a Browser Source of 1920 × 1080.
+   **Show me how** has pictures.
+
+The picture has no sound; the game sound comes from your own spectator game. **Fine adjustment** shifts the
+three screens a little if they are still early or late in OBS.
+
+If OBS stays empty, refresh the browser source. If LCA says that the video does not reach OBS, a firewall
+blocks UDP port 8189.
 
 ## Nodes
 
-The nodes are the PCs that watch matches. For the three-lane view they join through a **friend who
-plays in the match**.
+Shows how the nodes are. When one acts up, claim it and try its buttons from left to right:
 
-- Enter the players' Riot IDs, one per line (`Name#TAG`), and press **Send friend requests**. Do this
-  early: each player has to accept. One player per node is enough.
-- The table shows who accepted.
-
-### When a node acts up
-
-Claim the node and try these in order:
-
-| Button | What happens | Takes up to |
-|---|---|---|
-| **Restart agent** | A running game stays open | 1½ minutes |
-| **Restart League** | The game on it closes | 4 minutes |
-| **Reboot node** | The game closes and Windows restarts | 10 minutes |
+| Button | What happens |
+|---|---|
+| **Restart helper** | the node's helper program restarts. A running game stays open |
+| **Restart League** | the game on it closes, and League starts again |
+| **Reboot node** | the game on it closes and Windows restarts. Takes some minutes |
 
 A Vanguard error usually needs **Reboot node**.
 
+## For admins
+
+The **Admin** tab shows who may use what:
+
+- **Who may do what in The Archives**: give a Discord role or a person a tier. *Viewer* only looks,
+  *Producer* can claim and control, *Admin* can do everything. A person's own tier counts instead of
+  their roles.
+- **Extra permissions**: AutoStream and instant replays are given one by one to producers. Admins always
+  have them.
+- **Claimed now**: **Force release** takes a claim away from someone who left it open. Give a reason; it
+  goes into the log.
+
+Superadmins also see the testers of the test servers, and can keep the machines on for up to 24 hours.
+Changes count after ten minutes at the latest.
+
 ## Not ready yet
 
-The three-lane view page, the multiview page and instant replays are still being built.
+Instant replays are still to come.
