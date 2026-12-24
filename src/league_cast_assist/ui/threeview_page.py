@@ -102,7 +102,7 @@ def lane_text(lane: dict[str, Any]) -> str:
     return f"{lane.get('node')}: {text}"
 
 
-def sync_text(view: dict[str, Any], sending: bool) -> str:
+def sync_text(view: dict[str, Any], sending: bool, playing: bool = False) -> str:
     """What the producer has to know or do, or nothing while all is well."""
     if view.get("clock") == "wrong_game":
         return "The nodes are in a different match."
@@ -114,6 +114,11 @@ def sync_text(view: dict[str, Any], sending: bool) -> str:
     lanes = view.get("lanes") or []
     behind = [float(lane["behind"]) for lane in lanes if lane.get("sync") == "behind"]
     if behind:
+        if playing and len(behind) == len(lanes) and max(behind) - min(behind) <= DRIFT:
+            return (
+                "All good: the three screens are in step with each other. You are playing this "
+                f"match yourself, and spectators see it {max(behind):.0f} s later."
+            )
         most = f"{max(behind):g} s"
         lines.append(
             f"The nodes are {most} behind you. Hold your own view back by {most} to match."
@@ -765,7 +770,7 @@ class ThreeViewPage(QWidget):
         if view is None:
             hint, text = "", "The view is not running."
         else:
-            hint = sync_text(view, self._clock_report() is not None)
+            hint = sync_text(view, self._clock_report() is not None, self._match.playing)
             lines = ["The view is running." if view.get("running") else "The view is starting."]
             lines += [lane_text(lane) for lane in view.get("lanes") or []]
             text = "\n".join(lines)

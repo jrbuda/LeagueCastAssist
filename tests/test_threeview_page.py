@@ -365,6 +365,17 @@ def test_every_sync_state(running, portal, view, lane, hint) -> None:  # noqa: A
     assert running.sync_hint.text() == hint and running.sync_hint.isHidden() is (hint == "")
 
 
+def test_a_player_is_not_told_to_hold_their_game_back(running, portal) -> None:  # noqa: ANN001
+    running.on_match_state(game(playing=True))
+    for lane in portal.view["lanes"]:
+        lane.update(sync="behind", offset=-162.2, behind=162.2)
+    look(running)
+    assert "All good" in running.sync_hint.text() and "162 s later" in running.sync_hint.text()
+    portal.view["lanes"][1].update(offset=-170.0, behind=170.0)  # not in step with the others
+    look(running)
+    assert "170 s behind you" in running.sync_hint.text()
+
+
 def test_sync_now_sends_the_clock_with_the_fine_adjustment(running, portal, settings) -> None:  # noqa: ANN001
     running.on_match_state(game())
     running.trim.setValue(2.5)

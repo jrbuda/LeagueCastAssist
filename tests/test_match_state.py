@@ -279,3 +279,12 @@ async def test_debug_simulation_builds_team_state() -> None:
     assert state.blue_team.players[0].abilities[0].name == "Pyromania"
     assert state.blue_team.players[0].items[0].name == "Doran's Blade"
     assert state.blue_team.players[0].item_value == 450
+
+
+@pytest.mark.anyio
+async def test_a_player_is_told_from_a_spectator() -> None:
+    reducer = make_reducer()
+    spectating = {"error": "Spectator mode doesn't currently support this feature"}
+    for me, playing in (({"riotId": "Top#NA1"}, True), (spectating, False), ({}, False)):
+        state = await reducer.apply_live_client_data({**live_payload(100.0), "activePlayer": me})
+        assert state.playing is playing
