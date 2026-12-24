@@ -14,7 +14,7 @@ from test_hub_client import client, clock, hub, ring  # noqa: F401
 
 from league_cast_assist.hub.errors import HubError
 from league_cast_assist.ui.control_page import IDLE_RELEASED, ControlPage
-from league_cast_assist.ui.power import claim_status
+from league_cast_assist.ui.power import claim_status, overview
 
 NODES = ["pov-node:node1", "pov-node:node2"]
 CLAIM = ["voicebots", "threeview", *NODES]
@@ -74,6 +74,17 @@ def test_only_the_machines_of_the_claim_are_named() -> None:
     assert bad and text.startswith("Does not start: node2.") and "Switching off: node1." in text
     assert claim_status(power(box="on", node1="on", node2="on"), CLAIM) == ("", False)
     assert claim_status(doc(), CLAIM) == ("", False)  # a hub from before contract 1.8.0
+
+
+def test_updates_are_shown() -> None:
+    state = power(box="on", node1="updating", node2="off")
+    text, bad = claim_status(state, CLAIM)
+    assert text.startswith("Finishing an update: node1.") and not bad
+    node1, node2 = (m for m in state["power"]["machines"] if m["name"].startswith("node"))
+    node1["updated_at"] = node2["updated_at"] = 1_797_771_000  # a December day everywhere
+    node2["update_error"] = "it does not switch on"
+    assert "node1: updating. Last updated Dec 20\n" in overview(state)
+    assert overview(state).endswith("The newest update did not work: it does not switch on")
 
 
 def test_the_page_says_when_machines_start(qapp, page) -> None:  # noqa: ANN001

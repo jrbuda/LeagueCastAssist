@@ -218,6 +218,7 @@ class AdminPage(QWidget):
         layout = QVBoxLayout(box)
         self.power_text = QLabel()
         self.power_text.setTextFormat(Qt.TextFormat.PlainText)
+        self.power_text.setWordWrap(True)
         layout.addWidget(self.power_text)
         self.hold_text = QLabel()
         self.hold_text.setTextFormat(Qt.TextFormat.PlainText)
@@ -246,7 +247,8 @@ class AdminPage(QWidget):
         self.hold_text.setText(
             f"Kept on until {clock_text(until)}."
             if until
-            else "They switch on with a claim, and off 30 minutes after the last use."
+            else "They switch on with a claim, and off 30 minutes after the last use.\n"
+            "They update and restart on Thursdays at 4:30 AM Pacific time."
         )
 
     def _build_testers(self) -> QGroupBox:
