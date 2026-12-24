@@ -1,6 +1,6 @@
 # LCA integration contract
 
-**Status:** agreed (LeagueCastAssist#8). **Version:** 1.8.1.
+**Status:** agreed (LeagueCastAssist#8). **Version:** 1.9.0.
 
 This document is the single source of truth for how LeagueCastAssist (LCA), the LCA Hub,
 VoiceBots, the overlay relay and LeagueStream work together. Every integration issue is
@@ -428,9 +428,12 @@ node: three.
   "nodes_stale_since": null,
   "power": {
     "machines": [
-      {"name": "192.168.1.20", "state": "on", "off_at": null},
-      {"name": "node1", "state": "starting", "off_at": null},
-      {"name": "node2", "state": "on", "off_at": 1797801800}
+      {"name": "192.168.1.20", "state": "on", "off_at": null,
+       "updated_at": 1797771000, "update_error": null},
+      {"name": "node1", "state": "starting", "off_at": null,
+       "updated_at": 1797771000, "update_error": null},
+      {"name": "node2", "state": "on", "off_at": 1797801800,
+       "updated_at": 1797166200, "update_error": "League did not start again"}
     ],
     "held_until": null
   },
@@ -439,7 +442,8 @@ node: three.
 ```
 
 `power` is §11.6: each machine's `state`, and `off_at`, when it will be switched off if nobody
-claims it.
+claims it. `updated_at` is when its weekly update last worked (`null`: never), and `update_error`
+says why the newest try did not (`null`: it did).
 
 `server` is on `voicebots` entries only. The document shows the `voicebots` entry of the
 access token's server; no other server's entry is ever included.
@@ -822,7 +826,7 @@ switched off while a producer waits.
 - A claim on a LeagueStream resource wakes `192.168.1.20` and the nodes in the claim at once.
   Nodes that nobody claimed stay off. The hub sends the Wake-on-LAN packets to all of them
   itself, so that they start side by side.
-- `state` is `off`, `starting`, `on`, `stopping` or `failed`. A node is `on` when its agent
+- `state` is `off`, `starting`, `on`, `updating`, `stopping` or `failed`. A node is `on` when its agent
   answers and League is ready. LCA shows "Starting up" until then, and control actions answer
   `409 service_busy`.
 - The packet is repeated every 30 s. A machine that is not `on` after 10 minutes is `failed`,
@@ -854,10 +858,28 @@ LCA's Admin page. Holding also wakes them. It ends by itself. The route is
 `PUT /hub/owner/power/hold` with `{"hours": 4}` (0 to 24, 0 ends it), superadmins only, and it
 returns `{"ok": true, "held_until": …}`. With `HUB_POWER_MODE=off` it answers `409 service_busy`.
 
-**Weekly update.** Every Thursday at 04:30 Pacific time the hub wakes all machines, so that
-League, Windows and Linux can update. They are switched off when the updates are done, and
-after 2 hours at the latest. It is skipped when a machine is claimed or held, and a claim during
-the update takes over.
+**Weekly update.** Every Thursday at 04:30 Pacific time the hub wakes all machines and has them
+updated and restarted. This is the only time they update: Windows and Ubuntu do not install
+anything by themselves on other days, so that no update runs during a cast.
+
+- **What.** The nodes get League and the Windows updates that Microsoft marks as normal ones.
+  `192.168.1.20` gets the updates of Ubuntu itself. Drivers, firmware, optional updates, new
+  versions of Windows or Ubuntu, and OBS are never installed this way.
+- **Order.** The nodes go first, all at the same time. A node is done when nothing is left to
+  install, it has restarted and League is ready again. It is then switched off without the 30
+  minutes. `192.168.1.20` follows when the nodes are done, restarts, and is switched off last.
+- **Claims win.** A claim is always accepted. The hub then starts no further update or restart on
+  any machine. An update that is being installed is finished first, and the machine is `updating`
+  until then. LCA says so.
+- **Two hours.** Nothing new starts after 2 hours. No machine is switched off in the middle of an
+  installation.
+- **Missed or failed.** When the machines are claimed or held at 04:30, or an update was stopped or
+  failed, the hub tries again the next morning at 04:30, and so on until it worked. It wakes only
+  the machines that still need it, and `192.168.1.20`. LCA's Admin page shows for each machine
+  when its update last worked, and what went wrong since.
+- **Rights.** The power token also allows starting and stopping this update, and nothing else about
+  it can be chosen from outside. On each machine a small system job with a fixed task does the
+  work. The orchestrator and the node agents still do not run as administrators.
 
 **Setting.** `HUB_POWER_MODE` is `off`, `watch` or `on`. With `watch` the hub only writes to the
 audit log what it would have done.
@@ -931,3 +953,4 @@ Services: the holder's claim tokens expire within 60 s; web panels see it on the
 | D23 | The hub switches the machines on and off, by claims, with 30 minutes of patience | The rack gets hot. The hub is always on and knows who needs what |
 | D24 | Only claims that need the machines count, and an idle one is asked about after 1 hour | A forgotten LCA must not keep the rack warm all night. A producer waiting for a late match only has to click once |
 | D25 | The hub may switch machines off, with a token for only that (extends D5) | Someone must do it while no producer is there, and it still cannot control nodes or streams |
+| D26 | The machines update only in the weekly window, and the hub repeats it every morning until it worked | An update during a cast costs performance or a restart. Repeating it keeps security updates from being missed for weeks |
