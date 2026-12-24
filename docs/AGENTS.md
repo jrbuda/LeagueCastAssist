@@ -12,6 +12,8 @@ Source code lives in this repo; `dist/` is the deployment unit (built by PyInsta
 
 - **`DESIGN.md`** — product goal, MVP scope, user experience, data sources (Live Client Data API, LCU, CommunityDragon), architecture, component responsibilities, data model, configuration, packaging, and known risks.
 - **`docs/ARCHITECTURE.md`** — the single authoritative source of architectural standards. Read it before planning or implementing anything.
+- **`docs/integration/CONTRACT.md`** — how LCA, the hub, the VoiceBots panel, the overlay relay and LeagueStream work together: tokens, permissions, claims, errors. Code in any of them follows it; a change to it is its own pull request.
+- **`server/hub/README.md`** — running the hub. **`docs/PRODUCER_GUIDE.md`** — what producers are told; keep it in step with the buttons.
 - **`RELEASE_GUIDE.md`** — release process. Note: this file is **gitignored**; treat it as local-only reference.
 - **`docs/prd-template.md`** — the PRD template for feature proposals.
 
@@ -60,6 +62,15 @@ LeagueCastAssist/
         onboarding.py           First-launch asset mode choice
         settings_dialog.py      Settings dialog
         debug_dialog.py         Debug simulation dialog
+        control_page.py         Control tab: sign-in, claim, and the sub-tabs below
+        voicebots_page.py, overlay_page.py, autostream_page.py, threeview_page.py,
+        nodes_page.py, admin_page.py
+        hub_session.py, power.py, clock_sync_box.py
+                                Claim session, machines starting and stopping, voice delay
+      hub/                      Hub sign-in, tokens, claims; VoiceBots and LeagueStream clients
+      overlay/                  Publishing to the overlay relay
+      threeview/                Local page that shows the three-lane feed in OBS
+      music/, telestrator/      Break music; shared drawing
       tools/
         validate_static_data.py Release validation for champion/item rendering
         audit_ability_text.py   Duplicate ability text audit
@@ -68,6 +79,8 @@ LeagueCastAssist/
     leaguecastassist_updater/
       updater.py                Standalone updater (built to dist/updater.exe)
 
+  server/hub/                   LCA Hub (FastAPI) with its own tests and requirements
+  server/                       Media server and drawing relay
   tests/                        pytest suite (config, graph, match_state, update, ...)
   .github/workflows/
     ci.yml                      PR/push lint + test gate

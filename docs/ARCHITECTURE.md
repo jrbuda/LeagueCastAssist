@@ -5,7 +5,7 @@
 | Document Type | Architecture Standards |
 | Repository | LeagueCastAssist |
 | Status | Active |
-| Last Updated | August 5, 2026 |
+| Last Updated | December 24, 2026 |
 
 ---
 
@@ -46,7 +46,14 @@ src/league_cast_assist/
                                    Simulation, Controller, GameActivityTracker
   music:     music/                MusicLibrary, PlaybackEngine, selection rules, MediaCatalog
   ui:        ui/                   PySide6 views (main_window, match_page, music_page, music_strip,
-                                   now_playing_window, detachable_tabs, detail_panel, graph, widgets)
+                                   now_playing_window, detachable_tabs, detail_panel, graph, widgets;
+                                   control_page and its sub-tabs: voicebots, overlay, autostream,
+                                   threeview, nodes, admin)
+  hub:       hub/                  Sign-in, tokens and claims at the LCA Hub; clients for the VoiceBots
+                                   panel and the LeagueStream portal; clock sync
+  overlay:   overlay/              Publishes the game to the overlay relay while its claim is held
+  threeview: threeview/            Local page that brings the three-lane feed into OBS
+  telestrator: telestrator/        Shared drawing: client, overlay and pages
   theme:     ui/theme.py           Single APP_STYLESHEET applied to the QApplication
   tools:     tools/                Release validation & audit CLI scripts
   update:    update.py             Update check / download / launch updater.exe
@@ -54,6 +61,11 @@ src/league_cast_assist/
 
 src/leaguecastassist_updater/
   updater.py                       Standalone updater (built to dist/updater.exe)
+
+server/
+  hub/                             LCA Hub: sign-in, tiers, claims, power (see server/hub/README.md)
+  lca_server.py                    Media server (see server/README.md)
+  telestrator/                     Drawing relay
 ```
 
 ### 3.2 Key Data Flow
@@ -85,6 +97,13 @@ Music
 User selects an ability/item
   → TooltipFormatter converts Riot markup to Qt rich text
   → DetailPanel shows formatted tooltip, cooldown, cost, range, scaling
+
+Producer control (docs/integration/CONTRACT.md)
+  → Control tab signs in with Discord through the hub; tokens live in Windows Credential Manager
+  → a claim reserves a Twitch channel and its resources, and is renewed while LCA runs
+  → each sub-tab calls its service (VoiceBots panel, overlay relay, LeagueStream portal) with the
+    claim token; the services check it themselves
+  → nothing of this runs for someone who chose the role Caster
 
 Update flow
   → update.py checks GitHub Releases for a newer __version__
@@ -232,6 +251,9 @@ See `RELEASE_GUIDE.md` for full details. Key points:
 | Resource | Location |
 |---|---|
 | Product / design | `DESIGN.md` |
+| Contract with VoiceBots, overlay and LeagueStream | `docs/integration/CONTRACT.md` |
+| Producer guide | `docs/PRODUCER_GUIDE.md` |
+| LCA Hub | `server/hub/README.md` |
 | Release process | `RELEASE_GUIDE.md` (gitignored) |
 | Build script | `build.ps1` |
 | Main app spec | `LeagueCastAssist.spec` |

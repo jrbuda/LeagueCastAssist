@@ -36,6 +36,13 @@ Draft visualization is explicitly out of scope for MVP because the group already
 
 ## User Experience
 
+### Control (producers)
+
+Producers run a broadcast from the Control tab: sign in with Discord, claim a Twitch channel, then use the
+VoiceBots, the viewer overlay, AutoStream, the three-lane view and the nodes. Casters do not see it. What
+each part does is in the [producer guide](docs/PRODUCER_GUIDE.md); how the systems talk to each other is in
+the [contract](docs/integration/CONTRACT.md).
+
 ### Main Window
 
 The main window should use a clear team-vs-team layout:
@@ -292,11 +299,16 @@ LeagueCastAssist.exe
     TooltipFormatter
     MatchStateReducer
 
+  Producer Layer
+    Hub sign-in, tokens and claims
+    Clients for the VoiceBots panel, overlay relay and LeagueStream portal
+
   Views
     Team-vs-team match overview
     Ability/item detail panel
     Item-value graph
     Settings/first-launch dialog
+    Control: claim, VoiceBots, overlay, AutoStream, three-lane view, nodes, admin
     Debug simulation dialog
 ```
 
