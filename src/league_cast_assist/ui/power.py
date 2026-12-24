@@ -27,10 +27,16 @@ STATE_TEXT = {
     "starting": "starting up",
     "on": "on",
     "stopping": "switching off",
+    "updating": "updating",
     "failed": "does not start",
 }
 BEEP_EVERY = 30  # seconds
 TEXT_WIDTH = 400
+
+
+def date_text(epoch: float) -> str:
+    when = datetime.fromtimestamp(epoch)
+    return f"{when:%b} {when.day}"
 
 
 def clock_text(epoch: float) -> str:
@@ -69,6 +75,11 @@ def claim_status(doc: dict[str, Any] | None, resources: Iterable[str]) -> tuple[
         )
     if starting := by_state.get("starting"):
         lines.append(f"Starting up: {and_list(starting)}. This takes a few minutes.")
+    if updating := by_state.get("updating"):
+        lines.append(
+            f"Finishing an update: {and_list(updating)}. This can take a while. "
+            "Nothing else is updated while you hold the claim."
+        )
     if stopping := by_state.get("stopping"):
         lines.append(f"Switching off: {and_list(stopping)}. It starts again right after that.")
     return "\n".join(lines), bool(failed)
@@ -81,6 +92,10 @@ def overview(doc: dict[str, Any] | None) -> str:
         text = f"{label(machine)}: {STATE_TEXT.get(str(machine.get('state')), 'unknown')}"
         if machine.get("off_at"):
             text += f", switches off at {clock_text(machine['off_at'])}"
+        if machine.get("updated_at"):
+            text += f". Last updated {date_text(machine['updated_at'])}"
+        if machine.get("update_error"):
+            text += f"\n    The newest update did not work: {machine['update_error']}"
         lines.append(text)
     return "\n".join(lines) or "The hub does not switch the machines on and off."
 

@@ -21,6 +21,7 @@ MACS = {"box": "00:00:00:00:00:20", "node1": "00:00:00:00:00:31",
 HOSTS = {BOX: "box", "10.0.0.1": "node1", "10.0.0.2": "node2", "10.0.0.3": "node3"}
 NODES = ("node1", "node2", "node3")
 BOOT, READY, HALT = 40, 90, 20  # seconds until SSH answers, until ready, until off
+INSTALL = 600  # seconds of installing before the update restarts the machine
 MIN = 60
 
 
@@ -38,6 +39,10 @@ class Rack:
         self.packets: list[str] = []
         self.offs: list[str] = []
         self.refuse = False
+        self.updates: dict[str, dict] = {}
+        self.asked: list[tuple[str, str]] = []
+        self.breaks: dict[str, str] = {}  # what goes wrong with whose update
+        self.cannot_update = 0  # the HTTP status instead
 
     def up(self, name: str) -> bool:
         if name in self.halting and self.clock() >= self.halting[name]:
@@ -74,18 +79,64 @@ class Rack:
             hosts = {v: k for k, v in HOSTS.items()}
             ago = None if self.acted is None else self.clock() - self.acted
             rows = [{"name": n, "host": hosts[n], "mac": MACS[n], "on": self.up(n),
-                     "ready": self.ready(n), "busy": self.busy.get(n)} for n in NODES]  # fmt: skip
+                     "ready": self.ready(n), "busy": self.why_busy(n),
+                     "update": self.update(n)} for n in NODES]  # fmt: skip
             return httpx.Response(
-                200, json={"busy": self.busy.get("box"), "acted_seconds_ago": ago, "nodes": rows}
-            )
+                200, json={"busy": self.why_busy("box"), "acted_seconds_ago": ago, "nodes": rows,
+                           "update": self.update("box")}
+            )  # fmt: skip
+        body = json.loads(request.content)
+        name = body["node"] or "box"
+        if request.url.path == "/power/update":
+            return self.order(name, body["action"])
         assert request.url.path == "/power/off"
-        name = json.loads(request.content)["node"] or "box"
-        if self.refuse or self.busy.get(name):
+        if self.refuse or self.why_busy(name):
             return httpx.Response(409, json={"detail": "in use"})
         assert name != "box" or not any(self.up(n) for n in NODES), "the nodes go first"
         self.offs.append(name)
         self.halting[name] = self.clock() + HALT
         return httpx.Response(202, json={"ok": True})
+
+    def why_busy(self, name: str) -> str | None:
+        running = (self.update(name) or {}).get("state") == "running"
+        return self.busy.get(name) or ("its weekly update is running" if running else None)
+
+    def order(self, name: str, action: str) -> httpx.Response:
+        if self.cannot_update:
+            return httpx.Response(self.cannot_update)
+        if not self.up(name):
+            return httpx.Response(502)
+        self.asked.append((name, action))
+        if action == "start":
+            assert not self.why_busy(name)
+            assert name != "box" or not any(self.up(n) for n in NODES), "the nodes go first"
+            self.updates[name] = {
+                "state": "running", "phase": "installing", "started_at": int(self.clock()),
+            }  # fmt: skip
+        elif self.why_busy(name):
+            self.updates[name]["stop"] = True
+        return httpx.Response(202)
+
+    def update(self, name: str) -> dict | None:
+        """How the update goes: installing, one restart, done."""
+        now = self.updates.get(name)
+        if not now or not self.up(name) or now["state"] != "running":
+            return now if now and self.up(name) else None
+        wrong = self.breaks.get(name)
+        if now["phase"] == "restarting":
+            now.update(state="ok", phase="")
+        elif self.clock() - now["started_at"] >= INSTALL and wrong != "endless":
+            if now.get("stop"):
+                now.update(state="stopped", phase="", detail="a producer needed the machine")
+            elif wrong and wrong != "gone":
+                now.update(state="failed", phase="", detail=wrong)
+            else:
+                now["phase"] = "restarting"
+                self.started[name] = None if wrong == "gone" else self.clock()
+                if wrong == "gone":
+                    self.dead.add(name)
+                return None
+        return now
 
 
 class Lab:
@@ -435,40 +486,119 @@ def at(day: int, hour: int, minute: int) -> float:
     return datetime(2026, 12, day, hour, minute, tzinfo=ZoneInfo("America/Los_Angeles")).timestamp()
 
 
+def update_of(lab, name: str) -> tuple:
+    doc = lab.client.app.state.claims.resources_doc()["power"]
+    row = next(m for m in doc["machines"] if m["name"].replace(BOX, "box") == name)
+    return row["updated_at"], row["update_error"]
+
+
+def started(lab) -> list[str]:
+    return [name for name, action in lab.rack.asked if action == "start"]
+
+
 def test_the_weekly_update(lab):
     lab.clock.now = at(24, 4, 0)  # a Thursday
     lab.run(29 * MIN)
-    assert lab.rack.packets == []
+    assert lab.rack.packets == [] and update_of(lab, "node1") == (None, None)
     lab.run(5 * MIN)
     assert set(lab.rack.packets) == set(MACS)
-    lab.run(110 * MIN)
-    assert lab.states() == ALL_ON
-    lab.run(12 * MIN)
+    assert lab.states() == dict.fromkeys(NODES, "updating") | {"box": "on"}
+    lab.run(14 * MIN)  # installed, restarted, and off without the 30 minutes
+    assert lab.states() == ALL_OFF | {"box": "updating"}
+    lab.run(15 * MIN)
     assert lab.states() == ALL_OFF
+    assert started(lab) == [*NODES, "box"]
+    assert lab.rack.offs[-1] == "box" and sorted(lab.rack.offs) == ["box", *NODES]
+    for name in ("box", *NODES):
+        when, error = update_of(lab, name)
+        assert error is None and at(24, 4, 30) < when < at(24, 5, 5)
+    assert not lab.log("power.failed")
     lab.rack.packets.clear()
-    lab.run(24 * 60 * MIN, step=60)
+    lab.run(6 * 24 * 60 * MIN, step=900)
     assert lab.rack.packets == []
+    lab.run(25 * 60 * MIN, step=60)
+    assert started(lab) == [*NODES, "box"] * 2
 
 
-def test_a_claim_takes_over_the_update(lab, alice):
+def test_a_claim_ends_the_update(lab, alice):
     lab.clock.now = at(24, 4, 30)
-    lab.run(20 * MIN)
+    lab.run(5 * MIN)
     claim = lab.claim(alice, *THREE)
+    assert [a for a in lab.rack.asked if a[1] == "stop"] == [(n, "stop") for n in NODES]
+    assert lab.states() == dict.fromkeys(NODES, "updating") | {"box": "on"}  # it ends its step
+    lab.run(12 * MIN)
+    assert lab.states() == ALL_ON
+    assert "box" not in started(lab)
     lab.rack.acted = lab.clock() + 2 * 3600
     lab.run(3 * 60 * MIN)
     assert lab.states() == ALL_ON
     lab.close_lca(claim)
     lab.run(29 * MIN)
     assert lab.rack.offs == []
+    assert update_of(lab, "node1") == (None, "a producer needed the machines")
 
 
-def test_no_update_while_they_are_claimed(lab, alice):
+def test_a_claim_during_the_restart_is_told_later(lab, alice):
+    lab.clock.now = at(24, 4, 30)
+    while lab.rack.updates.get("node1", {}).get("phase") != "restarting":
+        lab.run(15)
+    lab.claim(alice, *THREE)
+    lab.run(3 * MIN)
+    assert lab.states() == ALL_ON
+    assert not lab.log("power.failed")
+
+
+def test_a_missed_update_is_made_up_for(lab, alice):
     lab.clock.now = at(24, 4, 15)
     claim = lab.claim(alice, f"autostream:{CH1}", "pov-node:node1")
     lab.run(20 * MIN)
     lab.close_lca(claim)
-    lab.run(30 * MIN)
+    lab.run(60 * MIN)
     assert "node2" not in lab.rack.packets
+    assert update_of(lab, "node2") == (None, "the machines were in use")
+    lab.run(23 * 60 * MIN + 30 * MIN)
+    assert started(lab) == [*NODES, "box"]
+    assert update_of(lab, "node2")[1] is None
+    lab.run(48 * 60 * MIN, step=60)
+    assert len(started(lab)) == 4
+
+
+@pytest.mark.parametrize(
+    ("wrong", "said", "minutes"),
+    [("Windows could not install: KB1", "KB1", 60), ("gone", "did not come back", 80),
+     ("endless", "2 hours", 135)],
+)  # fmt: skip
+def test_only_what_failed_is_repeated(lab, wrong, said, minutes):
+    lab.rack.breaks = {"node2": wrong}
+    lab.clock.now = at(24, 4, 30)
+    lab.run(minutes * MIN)
+    assert said in update_of(lab, "node2")[1]
+    assert update_of(lab, "node1")[1] is None
+    # Nothing is ever switched off in the middle of an installation.
+    assert ("node2" in lab.rack.offs) == (wrong.startswith("Windows"))
+    lab.rack.breaks, lab.rack.dead = {}, set()
+    lab.rack.asked.clear()
+    lab.run(24 * 60 * MIN)
+    assert started(lab) == (["node2", "box"] if wrong == "endless" else ["node2"])
+    assert update_of(lab, "node2")[1] is None
+    assert lab.states() == ALL_OFF
+
+
+def test_a_machine_that_does_not_start_does_not_hold_up_the_others(lab):
+    lab.rack.dead = {"node3"}
+    lab.clock.now = at(24, 4, 30)
+    lab.run(45 * MIN)
+    assert started(lab) == ["node1", "node2", "box"]
+    assert update_of(lab, "node3") == (None, "it does not switch on")
+    assert lab.states() == ALL_OFF
+
+
+def test_an_orchestrator_that_cannot_update_is_named(lab):
+    lab.rack.cannot_update = 502
+    lab.clock.now = at(24, 4, 30)
+    lab.run(15 * MIN)
+    assert "HTTP 502" in update_of(lab, "node1")[1]
+    assert lab.states() == ALL_OFF
 
 
 def test_watch_mode_only_writes_it_down(settings, clock):
