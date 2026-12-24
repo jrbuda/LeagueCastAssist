@@ -860,7 +860,8 @@ returns `{"ok": true, "held_until": …}`. With `HUB_POWER_MODE=off` it answers 
 
 **Weekly update.** Every Thursday at 04:30 Pacific time the hub wakes all machines and has them
 updated and restarted. This is the only time they update: Windows and Ubuntu do not install
-anything by themselves on other days, so that no update runs during a cast.
+anything by themselves on other days, so that no update runs during a cast. Only the small
+virus definitions still come by themselves.
 
 - **What.** The nodes get League and the Windows updates that Microsoft marks as normal ones.
   `192.168.1.20` gets the updates of Ubuntu itself. Drivers, firmware, optional updates, new
