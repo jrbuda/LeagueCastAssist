@@ -21,6 +21,7 @@ from league_cast_assist.hub.claims import ClaimSession
 from league_cast_assist.hub.errors import HubError
 from league_cast_assist.hub.leaguestream import LeagueStreamClient
 from league_cast_assist.ui.autostream_page import ERROR, _plain, node_text
+from league_cast_assist.ui.hints import TODO, muted
 from league_cast_assist.ui.hub_session import HubCall, HubSession
 from league_cast_assist.ui.threeview_page import _clear
 
@@ -30,7 +31,7 @@ STATUS = "status"
 
 # Mildest first: what a node is asked to do, its button, and what it costs.
 RECOVERY = {
-    "agent": ("Restart agent", "The node's helper program restarts. A running game stays open."),
+    "agent": ("Restart helper", "The node's helper program restarts. A running game stays open."),
     "client": ("Restart League", "The game on it closes, and League starts again."),
     "reboot": (
         "Reboot node",
@@ -70,8 +71,14 @@ class NodesPage(QWidget):
         body = QWidget()
         scroll.setWidget(body)
         layout = QVBoxLayout(body)
+        layout.addWidget(
+            muted(
+                "Nodes are the PCs that watch the match for AutoStream and the three-lane view. "
+                "When one acts up, try its buttons from left to right."
+            )
+        )
         self.hint = _plain()
-        self.hint.setObjectName("Muted")
+        self.hint.setStyleSheet(TODO)
         layout.addWidget(self.hint)
         self.error = _plain()
         self.error.setStyleSheet(ERROR)
@@ -213,7 +220,7 @@ class NodesPage(QWidget):
                 "An admin gives it on the Admin tab."
             )
         else:
-            self.hint.setText("Claim a node on the Claim tab to use it.")
+            self.hint.setText("To use the buttons, tick the node on the Claim tab first.")
         self.hint.setVisible(not (self._permitted and held))
         text = "\n".join(dict.fromkeys(e for e in self._errors.values() if e))
         self.error.setText(text)

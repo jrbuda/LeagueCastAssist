@@ -139,7 +139,13 @@ class MusicPage(QWidget):
         stats.setSpacing(22)
         self._stat_used = self._stat_block(stats, "TRACKS USED")
         self._stat_plays = self._stat_block(stats, "PLAYS")
-        self._stat_eligible = self._stat_block(stats, "ELIGIBLE")
+        self._stat_eligible = self._stat_block(stats, "READY")
+        for stat, text in (
+            (self._stat_used, "Different tracks played in this stream, out of all tracks"),
+            (self._stat_plays, "Tracks played in this stream, repeats included"),
+            (self._stat_eligible, "Tracks that may play now. The others played not long ago."),
+        ):
+            stat.setToolTip(text)
         layout.addLayout(stats)
 
         session = QVBoxLayout()
@@ -149,7 +155,9 @@ class MusicPage(QWidget):
         self._session_label.setAlignment(Qt.AlignmentFlag.AlignRight)
         session.addWidget(self._session_label)
         self._new_stream = QPushButton("New Stream")
-        self._new_stream.setToolTip("Reset the play history and repeat cooldowns")
+        self._new_stream.setToolTip(
+            "Press at the start of a stream: every track may play again. Votes stay."
+        )
         self._new_stream.clicked.connect(self._new_stream_session)
         session.addWidget(self._new_stream)
         session.addStretch(1)
@@ -177,6 +185,7 @@ class MusicPage(QWidget):
         self._start_button = QPushButton("▶  Start Break")
         self._start_button.setObjectName("TransportPrimary")
         self._start_button.setMinimumWidth(130)
+        self._start_button.setToolTip("Plays the library in random order until you end the break")
         self._start_button.clicked.connect(self.start_break)
         row.addWidget(self._start_button)
 
@@ -184,13 +193,16 @@ class MusicPage(QWidget):
         self._pause_button.clicked.connect(self.toggle_pause)
         row.addWidget(self._pause_button)
 
-        self._next_button = QPushButton("⏭  Next Weighted")
-        self._next_button.setToolTip("Pick the next eligible track using vote weighting")
+        self._next_button = QPushButton("⏭  Next Track")
+        self._next_button.setToolTip(
+            "Skips to a random track. Tracks with more votes come up more often."
+        )
         self._next_button.clicked.connect(self.next_weighted)
         row.addWidget(self._next_button)
 
         self._stop_button = QPushButton("■  End Break (Fade)")
         self._stop_button.setObjectName("TransportStop")
+        self._stop_button.setToolTip("Fades the music out and stops it")
         self._stop_button.clicked.connect(self.end_break)
         row.addWidget(self._stop_button)
 
@@ -204,8 +216,12 @@ class MusicPage(QWidget):
         row.addWidget(self._volume)
 
         row.addSpacing(12)
-        row.addWidget(QLabel("OBS output"))
+        row.addWidget(QLabel("Send music to"))
         self._device = QComboBox()
+        self._device.setToolTip(
+            "The sound device that OBS records. In OBS, add an Audio Output Capture and "
+            "choose the same device."
+        )
         self._device.setMinimumWidth(140)
         self._device.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
@@ -257,6 +273,9 @@ class MusicPage(QWidget):
         self._library_summary = QLabel("")
         self._library_summary.setObjectName("Muted")
         head.addWidget(self._library_summary)
+        how = QLabel("Double-click a track to play it")
+        how.setObjectName("Muted")
+        head.addWidget(how)
         head.addStretch(1)
         self._search = QLineEdit()
         self._search.setPlaceholderText("Search title, artist, album…")
@@ -282,6 +301,11 @@ class MusicPage(QWidget):
         self._table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.verticalHeader().setVisible(False)
+        for column, text in (
+            (3, "Tracks with more votes come up more often"),
+            (4, "When the track may come up again by itself.\nYou can always play it by hand."),
+        ):
+            self._table.horizontalHeaderItem(column).setToolTip(text)
         header = self._table.horizontalHeader()
         for column in (0, 1, 2):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
@@ -308,8 +332,8 @@ class MusicPage(QWidget):
         layout.addWidget(title)
 
         self._empty_detail = QLabel(
-            "Tracks and artwork live in the media folder. Download them from the "
-            "media server, or add files manually and restart the app."
+            "Download the shared library to get started. You can also put your own files "
+            "in the media folder and restart the app."
         )
         self._empty_detail.setObjectName("Muted")
         self._empty_detail.setWordWrap(True)
@@ -318,7 +342,7 @@ class MusicPage(QWidget):
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        download = QPushButton("Download media…")
+        download = QPushButton("Download music…")
         download.clicked.connect(self.request_media_download.emit)
         buttons.addWidget(download)
         open_folder = QPushButton("Open media folder")
@@ -342,6 +366,7 @@ class MusicPage(QWidget):
         one_tap_layout.setSpacing(6)
         heading = QLabel("One-tap tracks")
         heading.setObjectName("SectionTitle")
+        heading.setToolTip("For special moments: one press plays it right away")
         one_tap_layout.addWidget(heading)
         for label, group in (
             ("♫  Silver Scrapes", "silver_scrapes"),

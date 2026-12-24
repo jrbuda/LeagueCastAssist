@@ -98,6 +98,12 @@ QPushButton:disabled {
     color: #6b7280;
     border-color: #2d3440;
 }
+QToolTip {
+    background: #232a35;
+    color: #e6eaf2;
+    border: 1px solid #40598a;
+    padding: 5px;
+}
 QScrollArea {
     border: none;
 }
@@ -250,7 +256,7 @@ QPushButton#NavJump {
     background: #232f4a;
     border: 1px solid #40598a;
 }
-QLineEdit, QComboBox, QSpinBox, QTableWidget, QPlainTextEdit {
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTableWidget, QPlainTextEdit {
     background: #1c2539;
     border: 1px solid #3c4a64;
     padding: 5px;

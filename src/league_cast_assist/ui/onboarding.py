@@ -20,17 +20,17 @@ class FirstLaunchDialog(QDialog):
 
         layout = QVBoxLayout(self)
         prompt = QLabel(
-            "Choose how LeagueCastAssist should load game assets. Local caching is recommended "
-            "for smoother use during streams."
+            "LCA shows pictures of champions, abilities and items. Where should it get them? "
+            "You can change this later in Settings."
         )
         prompt.setWordWrap(True)
         layout.addWidget(prompt)
 
-        self._local = QRadioButton("Download assets locally (recommended)")
+        self._local = QRadioButton("Keep them on this PC: faster during a stream (recommended)")
         self._local.setChecked(self.settings.assets.mode == "local")
         layout.addWidget(self._local)
 
-        self._remote = QRadioButton("Use internet assets directly")
+        self._remote = QRadioButton("Load them from the internet every time: uses no disk space")
         self._remote.setChecked(self.settings.assets.mode == "remote")
         layout.addWidget(self._remote)
 

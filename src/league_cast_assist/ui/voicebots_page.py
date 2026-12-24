@@ -25,6 +25,7 @@ from league_cast_assist.hub.errors import HubError
 from league_cast_assist.hub.voicebots import MAX_DELAY, MIN_DELAY, SERVICE, VoiceBotsClient
 from league_cast_assist.models import MatchState
 from league_cast_assist.ui.clock_sync_box import ClockSyncBox
+from league_cast_assist.ui.hints import TODO, muted
 from league_cast_assist.ui.hub_session import HubCall, HubSession
 
 POLL_MS = 2000
@@ -73,8 +74,8 @@ class RelayCard(QGroupBox):
         for combo in (self.team, self.endpoint):
             combo.setMinimumContentsLength(16)
             combo.activated.connect(lambda _i: self._channels_picked())
-        form.addRow("Team channel", self.team)
-        form.addRow("Output channel", self.endpoint)
+        form.addRow("Listens to (team)", self.team)
+        form.addRow("Plays in (casters)", self.endpoint)
         layout.addLayout(form)
 
         row = QHBoxLayout()
@@ -84,7 +85,13 @@ class RelayCard(QGroupBox):
         self.mute = self._button("Mute", lambda: page.act(self.relay_id, client.mute))
         self.unmute = self._button("Unmute", self._unmute_clicked)
         self.reset = self._button("Reset", lambda: page.act(self.relay_id, client.reset))
-        self.reset.setToolTip("Throw away the audio waiting to be played")
+        self.start.setToolTip("The bots join both voice channels and start listening")
+        self.stop.setToolTip("The bots leave both voice channels")
+        self.mute.setToolTip("The casters stop hearing this team; the bots stay connected")
+        self.unmute.setToolTip("The casters hear this team again")
+        self.reset.setToolTip(
+            "Throws away the voice that is waiting to be played. Helps when it is out of step."
+        )
         for button in (self.start, self.stop, self.mute, self.unmute, self.reset):
             row.addWidget(button)
         row.addStretch(1)
@@ -230,8 +237,14 @@ class VoiceBotsPage(QWidget):
         scroll.setWidget(body)
         layout = QVBoxLayout(body)
 
-        self.hint = _plain("Claim the VoiceBots on the Claim tab to control them.")
-        self.hint.setObjectName("Muted")
+        layout.addWidget(
+            muted(
+                "The bots listen to each team's Discord voice and play it to the casters, "
+                "delayed so that it matches the game you show."
+            )
+        )
+        self.hint = _plain("To use these, tick VoiceBots on the Claim tab first.")
+        self.hint.setStyleSheet(TODO)
         layout.addWidget(self.hint)
 
         row = QHBoxLayout()
@@ -253,7 +266,13 @@ class VoiceBotsPage(QWidget):
         row.addWidget(self.start_all)
         row.addWidget(self.stop_all)
         row.addSpacing(16)
-        row.addWidget(QLabel("Delay for all relays"))
+        self.start_all.setToolTip("Starts the bots of both teams")
+        self.stop_all.setToolTip("Stops the bots of both teams")
+        self.delay.setToolTip(
+            "How much later the casters hear the teams. It should equal the spectator delay "
+            "of the game you show. Sync clocks works it out for you."
+        )
+        row.addWidget(QLabel("Voice delay, both teams"))
         row.addWidget(self.delay)
         row.addWidget(self.set_delay)
         row.addStretch(1)

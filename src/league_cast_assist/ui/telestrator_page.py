@@ -234,7 +234,7 @@ class TelestratorPage(QWidget):
         title = QLabel("Shared drawing")
         title.setStyleSheet("font-size: 20px; font-weight: 600;")
         header.addWidget(title)
-        header.addStretch(1)
+        header.addWidget(_muted("Casters draw on the game, and viewers see it on the stream."), 1)
         self._status_label = QLabel()
         header.addWidget(self._status_label)
         root.addLayout(header)

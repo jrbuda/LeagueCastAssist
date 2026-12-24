@@ -17,9 +17,9 @@ from PySide6.QtWidgets import (
 Role = Literal["caster", "producer", "both"]
 
 ROLE_LABELS: dict[str, str] = {
-    "caster": "Caster: Match and Telestrator",
-    "producer": "Producer: Music and Telestrator",
-    "both": "Both: every tab",
+    "caster": "Caster: I talk over the match (Match, Telestrator)",
+    "producer": "Producer: I run the stream (Music, Telestrator, Control)",
+    "both": "Both: show me every tab",
 }
 
 
@@ -65,8 +65,8 @@ class RoleDialog(QDialog):
         self.setWindowTitle("How will you use LeagueCastAssist?")
         layout = QVBoxLayout(self)
         prompt = QLabel(
-            "Are you a caster, a producer, or both? This only changes which tabs "
-            "you see. You can change it any time in Settings → Interface."
+            "This only changes which tabs you see. "
+            "You can change it any time in Settings → Interface."
         )
         prompt.setWordWrap(True)
         layout.addWidget(prompt)

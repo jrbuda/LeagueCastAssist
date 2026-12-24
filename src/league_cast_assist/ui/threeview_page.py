@@ -32,8 +32,10 @@ from league_cast_assist.hub.leaguestream import LeagueStreamClient
 from league_cast_assist.models import MatchState
 from league_cast_assist.threeview.server import Feed, FeedServer, page_address
 from league_cast_assist.ui.autostream_page import ERROR, _Picker, _plain
+from league_cast_assist.ui.hints import TODO, muted
 from league_cast_assist.ui.hub_session import HubCall, HubSession
 from league_cast_assist.ui.obs_help_dialog import ObsHelpDialog
+from league_cast_assist.ui.power import and_list
 
 SCOPE = "leaguestream:pov"
 RESOURCE = "threeview"
@@ -165,8 +167,14 @@ class ThreeViewPage(QWidget):
         body = QWidget()
         scroll.setWidget(body)
         self._layout = QVBoxLayout(body)
+        self._layout.addWidget(
+            muted(
+                "Shows three players' screens side by side in your OBS. "
+                "Work from top to bottom."
+            )
+        )
         self.hint = _plain()
-        self.hint.setObjectName("Muted")
+        self.hint.setStyleSheet(TODO)
         self._layout.addWidget(self.hint)
         self.error = _plain()
         self.error.setStyleSheet(ERROR)
@@ -177,7 +185,7 @@ class ThreeViewPage(QWidget):
         self._build_lanes()
         self._build_view()
         self._build_obs()
-        replays = _plain("Instant replays: planned")
+        replays = _plain("Instant replays: coming later")
         replays.setEnabled(False)
         self._layout.addWidget(replays)
         self._layout.addStretch(1)
@@ -208,8 +216,8 @@ class ThreeViewPage(QWidget):
         _box, layout = self._group("1. Players")
         layout.addWidget(
             _plain(
-                "The nodes watch the match through a friend who plays in it. "
-                "One player per node is enough, but more is safer."
+                "A node can only watch a match when a friend of its League account plays in it. "
+                "List players of the match: one is enough, but more is safer."
             )
         )
         self.players = QPlainTextEdit()
@@ -222,11 +230,17 @@ class ThreeViewPage(QWidget):
         self.wrong.setObjectName("Muted")
         layout.addWidget(self.wrong)
         self.fill = self._button("Fill from game", self._fill_clicked)
+        self.fill.setToolTip("Takes the players from the match that is open on this PC")
         layout.addWidget(self.fill)
 
     def _build_friends(self) -> None:
         self.friends_box, layout = self._group("2. Friends")
-        layout.addWidget(_plain("Send the requests early: each player has to accept them."))
+        layout.addWidget(
+            _plain(
+                "Each player has to accept in the League client, so send these well before "
+                "the match."
+            )
+        )
         self.send = self._button("Send friend requests", self._send_clicked)
         layout.addWidget(self.send)
         self._friend_grid = QGridLayout()
@@ -235,7 +249,8 @@ class ThreeViewPage(QWidget):
         self._shown: tuple[list[str], list[str]] = ([], [])
 
     def _build_attach(self) -> None:
-        self.attach_box, layout = self._group("3. Attach nodes")
+        self.attach_box, layout = self._group("3. Join the match")
+        layout.addWidget(_plain("Once the match has started, the nodes open it as spectators."))
         self.attach_hint = _plain()
         self.attach_hint.setObjectName("Muted")
         layout.addWidget(self.attach_hint)
@@ -245,15 +260,16 @@ class ThreeViewPage(QWidget):
         self.node_labels: dict[str, QLabel] = {}
         self.retry: dict[str, QPushButton] = {}
         row = QHBoxLayout()
-        self.attach = self._button("Attach nodes", self._attach_clicked)
-        self.detach = self._button("Detach", self._detach_clicked)
+        self.attach = self._button("Join the match", self._attach_clicked)
+        self.detach = self._button("Leave", self._detach_clicked)
         row.addWidget(self.attach)
         row.addWidget(self.detach)
         row.addStretch(1)
         layout.addLayout(row)
 
     def _build_lanes(self) -> None:
-        self.lanes_box, layout = self._group("4. Lanes")
+        self.lanes_box, layout = self._group("4. Choose the players")
+        layout.addWidget(_plain("Whose screen is on the left, in the middle and on the right."))
         grid = QGridLayout()
         grid.setColumnStretch(1, 1)
         self.side = _Picker()
@@ -275,16 +291,17 @@ class ThreeViewPage(QWidget):
         self._offered: Any = None
 
     def _build_view(self) -> None:
-        self.view_box, layout = self._group("5. View")
+        self.view_box, layout = self._group("5. Start the picture")
         self.sync_hint = _plain()
         self.sync_hint.setStyleSheet("font-weight:bold;")
         layout.addWidget(self.sync_hint)
         self.view_status = _plain()
         layout.addWidget(self.view_status)
         row = QHBoxLayout()
-        self.start = self._button("Start view", self._start_clicked)
-        self.stop = self._button("Stop view", lambda: self._act("view_stop", {}))
+        self.start = self._button("Start", self._start_clicked)
+        self.stop = self._button("Stop", lambda: self._act("view_stop", {}))
         self.sync = self._button("Sync now", lambda: self._act("view_sync", {}, clock=True))
+        self.sync.setToolTip("Lines the three screens up with the game on your PC")
         self.trim = _Trim()
         self.trim.setRange(-MAX_TRIM, MAX_TRIM)
         self.trim.setSingleStep(0.5)
@@ -302,7 +319,7 @@ class ThreeViewPage(QWidget):
         layout.addLayout(row)
 
     def _build_obs(self) -> None:
-        _box, layout = self._group("OBS")
+        _box, layout = self._group("6. Add it to OBS (only once)")
         self.address = _plain()
         layout.addWidget(self.address)
         self.copy = self._button("Copy OBS address", self._copy_clicked)
@@ -563,7 +580,7 @@ class ThreeViewPage(QWidget):
         self._act("nodes_attach", body)
 
     def _detach_clicked(self) -> None:
-        text = "Detach the nodes?\n\nThey leave the game"
+        text = "Leave the match?\n\nThe nodes close the game"
         if self._view is not None:
             text += ", and the view in OBS ends"
         if self.confirm(f"{text}."):
@@ -623,7 +640,10 @@ class ThreeViewPage(QWidget):
                 "An admin gives it on the Admin tab."
             )
         else:
-            self.hint.setText("Claim the three-lane view and three nodes on the Claim tab.")
+            self.hint.setText(
+                "To use this, tick Three-lane view on the Claim tab first. "
+                "Its three nodes are picked for you."
+            )
         self.hint.setVisible(not ready)
         text = "\n".join(dict.fromkeys(e for e in self._errors.values() if e))
         self.error.setText(text)
@@ -687,7 +707,7 @@ class ThreeViewPage(QWidget):
         self.detach.setEnabled(not busy and bool(nodes))
         text = ""
         if ready and lonely and not live:
-            text = f"No player from the list has accepted {' and '.join(lonely)} yet."
+            text = f"Nobody on the list has accepted {and_list(lonely)} yet."
         self.attach_hint.setText(text)
         self.attach_hint.setVisible(bool(text))
         shown = [str(node["node"]) for node in nodes]
