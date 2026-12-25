@@ -56,9 +56,9 @@ Casters can follow the match in LCA without spectating it.
    If a kill shows there before they see it on your stream, they raise **Show it … s later** at the bottom.
 
 **A caster who spectates too** sees their own game. **Sync clock with producer**, at the bottom of the Match
-tab, moves their game to the moment yours shows. The first time, LCA switches on a League setting for this
-(`EnableReplayApi` in League's `game.cfg`): they close their spectator game, open it again and press the
-button once more. LCA never moves your own game, and shares nothing while you play in the match yourself.
+tab, moves their game to the moment yours shows. It needs a League setting
+(`EnableReplayApi` in League's `game.cfg`). LCA asks once, when it opens, whether it may switch that on; the
+answer can be changed in Settings → Interface. A spectator game that was already open has to be opened again. LCA never moves your own game, and shares nothing while you play in the match yourself.
 
 ## VoiceBots
 

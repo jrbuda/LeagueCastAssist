@@ -395,6 +395,9 @@ def test_leagues_setting_is_switched_on_when_it_is_missing() -> None:
     with pytest.raises(SyncError, match="could not"):
         sync(league, 600.0, switch_on=lambda: False)
     assert asked == [1]
+    with pytest.raises(SyncError, match="Settings → Interface"):
+        sync(league, 600.0, allowed=False, switch_on=lambda: asked.append(2) or True)
+    assert asked == [1]
 
 
 @pytest.mark.parametrize(
@@ -452,6 +455,8 @@ def page(qapp, monkeypatch):
     page.set_match_sharing(room, lambda: own[0], lambda: {"blue": "A", "red": "B"})
     yield page, room, own
     page.shutdown()
+    page.deleteLater()
+    qapp.processEvents()
 
 
 def test_sharing_is_on_by_default_and_sends_each_sample_once(page) -> None:
@@ -501,8 +506,9 @@ def test_the_bar_shows_up_with_a_shared_match_and_syncs(qapp) -> None:
     done: list[tuple] = []
 
     class Sync:
-        def __init__(self, clock) -> None:  # noqa: ANN001
+        def __init__(self, clock, allowed: bool) -> None:  # noqa: ANN001
             self.clock = clock
+            assert allowed
 
         def run(self, data: dict, paused: bool) -> str:
             done.append((data["gameData"]["gameTime"], paused, self.clock()))
@@ -528,3 +534,5 @@ def test_the_bar_shows_up_with_a_shared_match_and_syncs(qapp) -> None:
     bar.on_match_state(MatchState(source="liveclient", playing=True))
     assert not bar.sync.isEnabled()
     bar._timer.stop()
+    bar.deleteLater()
+    qapp.processEvents()

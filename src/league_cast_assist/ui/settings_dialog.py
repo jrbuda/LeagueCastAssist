@@ -145,6 +145,15 @@ class SettingsDialog(QDialog):
         self._hover_to_describe.setChecked(self.settings.ui.hover_to_describe)
         layout.addWidget(self._hover_to_describe)
 
+        self._league_playback = QCheckBox("Keep League's playback control switched on")
+        self._league_playback.setToolTip(
+            "Needed for “Sync clock with producer”. LCA changes one line (EnableReplayApi) in "
+            "League's settings file.\nWithout the tick LCA leaves that file alone; it does "
+            "not switch the setting off again."
+        )
+        self._league_playback.setChecked(bool(self.settings.league_playback))
+        layout.addWidget(self._league_playback)
+
         form = QFormLayout()
         self._blue_team = QLineEdit(self.settings.team_name_overrides.get("blue", ""))
         self._blue_team.setPlaceholderText(state.blue_team.display_name)
@@ -729,6 +738,9 @@ class SettingsDialog(QDialog):
         self.settings.assets.mode = "local" if self._local_assets.isChecked() else "remote"
         self.settings.ui.hover_to_describe = self._hover_to_describe.isChecked()
         self.settings.ui.role = self._role_buttons.role()
+        # Not ticked by somebody who was never asked is no answer yet.
+        if self._league_playback.isChecked() or self.settings.league_playback is not None:
+            self.settings.league_playback = self._league_playback.isChecked()
 
         self.settings.team_name_overrides = {}
         if self._blue_team.text().strip():

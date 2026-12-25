@@ -35,6 +35,8 @@ class RoomMatchBar(QWidget):
         super().__init__(parent)
         self._room = room
         self._make_sync = make_sync
+        # Whether this user lets LCA change League's setting; the main window knows.
+        self.may_change_league: Callable[[], bool] = lambda: True
         self._state = MatchState()
         self._busy = False
         self._result = ""
@@ -114,7 +116,9 @@ class RoomMatchBar(QWidget):
             return
         self._busy, self._result = True, ""
         self.refresh()
-        job = self._make_sync(self._room.clock_now)
+        job = self._make_sync(
+            self._room.clock_now, allowed=self.may_change_league()
+        )
         paused = self._room.paused
 
         def run() -> None:

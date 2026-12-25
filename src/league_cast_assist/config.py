@@ -163,6 +163,8 @@ class AppSettings(BaseModel):
     hub: HubSettings = Field(default_factory=HubSettings)
     threeview: ThreeViewSettings = Field(default_factory=ThreeViewSettings)
     first_launch_complete: bool = False
+    # May LCA keep League's playback control switched on? None until asked.
+    league_playback: bool | None = None
     last_seen_version: str = ""
     player_name_overrides: dict[str, str] = Field(default_factory=dict)
     team_name_overrides: dict[Literal["blue", "red"], str] = Field(default_factory=dict)

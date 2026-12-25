@@ -25,6 +25,63 @@ from league_cast_assist.ui.main_window import MainWindow
 from league_cast_assist.ui.sign_in_prompt import SignInPrompt
 
 
+@pytest.fixture(autouse=True)
+def league_question(monkeypatch):  # noqa: ANN001, ANN201
+    """Answers the question about League's setting, and never touches the real file."""
+    asked: list[bool] = []
+    answer = [True]
+
+    class Question:
+        def __init__(self, *_args) -> None:  # noqa: ANN002
+            pass
+
+        def exec(self) -> int:
+            asked.append(True)
+            return int(answer[0])
+
+    monkeypatch.setattr(main_window, "LeaguePlaybackDialog", Question)
+    monkeypatch.setattr(main_window, "switch_playback_control_on", lambda: True)
+    return asked, answer
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_the_league_setting_is_asked_once(
+    qapp, monkeypatch, window_parts, league_question, answer  # noqa: ANN001, F811
+) -> None:
+    asked, answers = league_question
+    answers[0] = answer
+    Offers(monkeypatch)
+    monkeypatch.setattr(MainWindow, "_show_first_launch_if_needed", lambda _self: None)
+    for _ in range(2):  # also somebody who has used LCA before gets it, once
+        window = MainWindow(window_parts, show_onboarding=True)
+        assert window._match_page.room_bar.may_change_league() is answer
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+    assert asked == [True]
+    assert window_parts.league_playback is answer
+
+
+def test_the_question_and_its_tick_in_settings(qapp) -> None:  # noqa: ANN001
+    from league_cast_assist.config import AppSettings
+    from league_cast_assist.models import MatchState
+    from league_cast_assist.ui.onboarding import LeaguePlaybackDialog
+    from league_cast_assist.ui.settings_dialog import SettingsDialog
+
+    question = LeaguePlaybackDialog()
+    question.accept()
+    assert question.result() == 1
+    dialog = SettingsDialog(AppSettings(), MatchState())
+    dialog._accept_settings_without_closing()
+    assert dialog.settings.league_playback is None  # still to be asked
+    dialog._league_playback.setChecked(True)
+    dialog._accept_settings_without_closing()
+    assert dialog.settings.league_playback is True
+    dialog._league_playback.setChecked(False)
+    dialog._accept_settings_without_closing()
+    assert dialog.settings.league_playback is False
+
+
 class Offers:
     """Records each sign-in prompt instead of showing it."""
 
@@ -56,6 +113,7 @@ def first_run(monkeypatch, settings, role: str) -> MainWindow:  # noqa: ANN001
     monkeypatch.setattr(main_window, "RoleDialog", Roles)
     monkeypatch.setattr(MainWindow, "_show_first_launch_if_needed", lambda _self: None)
     settings.ui.role = None
+    settings.league_playback = False  # asked before
     return MainWindow(settings, show_onboarding=True)
 
 

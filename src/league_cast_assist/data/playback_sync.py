@@ -31,6 +31,10 @@ SWITCHED_ON = (
     "League needed a setting for this, and LCA has just switched it on. "
     "Close your spectator game, open it again, and press the button once more."
 )
+NOT_ALLOWED = (
+    "League needs a setting for this. Tick “Keep League's playback control switched on” "
+    "in Settings → Interface, then open your spectator game again."
+)
 
 
 class SyncError(Exception):
@@ -46,6 +50,7 @@ class PlaybackSync:
         transport: httpx.BaseTransport | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        allowed: bool = True,
         switch_on: Callable[[], bool] | None = None,
     ) -> None:
         self._producer_clock = producer_clock
@@ -53,6 +58,7 @@ class PlaybackSync:
         self._transport = transport
         self._clock = clock
         self._sleep = sleep
+        self._allowed = allowed  # to change League's setting
         self._switch_on = switch_on or switch_playback_control_on
 
     def run(self, shared: dict[str, Any], producer_paused: bool = False) -> str:
@@ -84,6 +90,8 @@ class PlaybackSync:
     def _get_playback(self, http: httpx.Client) -> dict[str, Any]:
         response = http.get("/replay/playback")
         if response.status_code == 404:
+            if not self._allowed:
+                raise SyncError(NOT_ALLOWED)
             if not self._switch_on():
                 raise SyncError(
                     "League's playback control is off, and LCA could not switch it on. "

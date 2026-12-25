@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 from league_cast_assist.hub.claims import resource_label
 from league_cast_assist.ui.hints import muted
@@ -340,6 +341,8 @@ class AdminPage(QWidget):
         if call is not None:
             call.wait()
             call.deleteLater()
+            if not isValid(self):  # LCA was closed meanwhile
+                return
             if call.error:
                 self._show_error(call.error)
                 self._queue.clear()  # the rest of a refresh after a failed change is moot
