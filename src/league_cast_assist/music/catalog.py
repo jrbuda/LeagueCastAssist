@@ -23,6 +23,7 @@ import httpx
 from league_cast_assist.config import CatalogSettings
 from league_cast_assist.hub.errors import NOT_SIGNED_IN, HubError
 from league_cast_assist.music.models import MediaManifest, MediaTrack
+from league_cast_assist.net import options
 
 LOGGER = logging.getLogger(__name__)
 
@@ -145,7 +146,9 @@ class MediaCatalog:
         """Cheap probe used by the settings dialog before a sync."""
         url = self.health_url()
         try:
-            async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+            async with httpx.AsyncClient(
+                **options(timeout=TIMEOUT, follow_redirects=True)
+            ) as client:
                 response = await client.get(url)
                 response.raise_for_status()
                 return response.json()
@@ -158,7 +161,9 @@ class MediaCatalog:
     async def fetch_manifest(self) -> MediaManifest:
         url = self.manifest_url()
         try:
-            async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+            async with httpx.AsyncClient(
+                **options(timeout=TIMEOUT, follow_redirects=True)
+            ) as client:
                 response = await client.get(url, headers=self._headers())
                 response.raise_for_status()
                 payload = response.json()
@@ -298,7 +303,9 @@ class MediaCatalog:
         temp = target.with_name(target.name + ".part")
         written = 0
         try:
-            async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+            async with httpx.AsyncClient(
+                **options(timeout=TIMEOUT, follow_redirects=True)
+            ) as client:
                 async with client.stream(
                     "GET", self.media_url(relative), headers=self._headers()
                 ) as response:

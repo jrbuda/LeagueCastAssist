@@ -14,6 +14,7 @@ import httpx
 
 from league_cast_assist.hub.claims import ClaimSession
 from league_cast_assist.hub.errors import BAD_RESPONSE, UNREACHABLE, HubError
+from league_cast_assist.net import options
 from league_cast_assist.overlay.normalize import DISCONNECTED, normalize
 
 LOGGER = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ class OverlayPublisher:
         self._game = game
         self._on_change = on_change or (lambda: None)
         self._base_url = base_url.rstrip("/")
-        self._http = http or httpx.Client()
+        self._http = http or httpx.Client(**options())
         self._clock = clock
         self.last: Published | None = None
         self._channel: str | None = None  # published to at the moment

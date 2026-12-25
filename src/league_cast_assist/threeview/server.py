@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 
 from league_cast_assist.hub.errors import HubError
+from league_cast_assist.net import options
 
 HOST = "127.0.0.1"
 PAGE = "/threeview"
@@ -75,6 +76,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _from_this_pc(self) -> bool:
         """Any other name is a web page that pointed its own name at this PC."""
+        if self.headers.get("Sec-Fetch-Site") == "cross-site":
+            return False
         port = self.server.server_address[1]
         return self.headers.get("Host") in (f"{HOST}:{port}", f"localhost:{port}")
 
@@ -122,7 +125,7 @@ class Feed:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._ask = ask
-        self._http = http or httpx.Client()
+        self._http = http or httpx.Client(**options())
         self._clock = clock
         self._lock = threading.Lock()
         self._known: dict[str, Any] | None = None  # the last answer, with the credential

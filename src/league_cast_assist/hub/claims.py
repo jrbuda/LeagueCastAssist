@@ -59,6 +59,7 @@ class ClaimSession:
         self.claim: dict[str, Any] | None = None
         self.end_reason = ""
         self.idle_released = False  # the hub took the nodes back: nobody answered (§6.4)
+        self.taken: tuple[str, ...] = ()  # and what the user may no longer use
         self._tokens: dict[str, str] = {}
         self._every = RENEW_EVERY
         self._last_good = 0.0
@@ -120,7 +121,7 @@ class ClaimSession:
         with self._lock:
             if self.live:
                 raise HubError(0, "already_claimed", "Release your claim first.")
-            self.idle_released = False
+            self.idle_released, self.taken = False, ()
             body = {"channel": channel, "resources": resources}
             try:
                 self._adopt(self._client.request("POST", "/claims", json=body))
@@ -135,7 +136,7 @@ class ClaimSession:
     def change(self, add: list[str], remove: list[str]) -> None:
         with self._lock:
             claim_id = self._require_live()
-            self.idle_released = False
+            self.idle_released, self.taken = False, ()
             body = {"add": add, "remove": remove}
             try:
                 reply = self._client.request("PATCH", f"/claims/{claim_id}", json=body)
@@ -184,11 +185,15 @@ class ClaimSession:
                 return
             if now < self._next_at:
                 return
-            before = {r for r in self.resources if needs_machines(r)}
+            before = self.resources
+            asked = self.answer_by is not None
             try:
                 reply = self._client.request("POST", f"/claims/{self.claim['id']}/renew")
-                if before - set(reply["claim"]["resources"]):  # only the hub's question does this
+                gone = tuple(r for r in before if r not in reply["claim"]["resources"])
+                if gone and asked and all(needs_machines(r) for r in gone):
                     self.idle_released = True
+                elif gone:
+                    self.taken = gone
                 self._adopt(reply)
             except HubError as exc:
                 if not exc.transient:

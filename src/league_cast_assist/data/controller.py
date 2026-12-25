@@ -26,6 +26,11 @@ StatusCallback = Callable[[str], None]
 PatchUpdateCallback = Callable[[str, str], None]
 LiveDataCallback = Callable[[dict[str, Any]], None]
 
+# While downloads hold up the polling for this long, the game is asked beside it.
+LIVE_DATA_GAP_SECONDS = 3.0
+# Without the League client and without a game for this long, the game is over.
+NOTHING_RUNS_AFTER_SECONDS = 20.0
+
 
 @dataclass
 class PollResult:
@@ -73,6 +78,8 @@ class AppController:
         self._has_live_state = False
         self._running = False
         self._loading_context = ""
+        self._live_data_at = 0.0
+        self._last_connected = monotonic()
 
     @property
     def state(self) -> MatchState:
@@ -80,21 +87,42 @@ class AppController:
 
     async def run(self, wake_event: asyncio.Event | None = None) -> None:
         self._running = True
-
-        await self._initialize_static_data()
+        live_data = asyncio.create_task(self._keep_live_data_flowing())
         try:
-            await self.poll_once()
-        except Exception:
-            LOGGER.exception("Unexpected error during initial poll")
-
-        while self._running:
+            await self._initialize_static_data()
             try:
                 await self.poll_once()
             except Exception:
-                LOGGER.exception("Unexpected error in poll loop; continuing")
-            if not self._running:
-                break
-            await self._wait_for_next_poll(wake_event)
+                LOGGER.exception("Unexpected error during initial poll")
+
+            while self._running:
+                try:
+                    await self.poll_once()
+                except Exception:
+                    LOGGER.exception("Unexpected error in poll loop; continuing")
+                if not self._running:
+                    break
+                await self._wait_for_next_poll(wake_event)
+        finally:
+            live_data.cancel()
+
+    async def _keep_live_data_flowing(self) -> None:
+        """The overlay and the clocks need the game also while icons are downloaded."""
+        while True:
+            await asyncio.sleep(self._settings.polling.live_client_seconds)
+            if monotonic() - self._live_data_at < LIVE_DATA_GAP_SECONDS:
+                continue
+            try:
+                payload = await self._live_client.all_game_data()
+            except (httpx.HTTPError, ValueError):
+                continue
+            if isinstance(payload, dict):
+                self._hand_on(payload)
+
+    def _hand_on(self, payload: dict[str, Any]) -> None:
+        self._live_data_at = monotonic()
+        if self._live_data_callback is not None:
+            self._live_data_callback(payload)
 
     def stop(self) -> None:
         self._running = False
@@ -120,6 +148,11 @@ class AppController:
         if self._should_poll_lcu():
             await self._poll_lcu(result)
         await self._poll_live_client(result)
+        if result.lcu_connected or result.live_connected or self._lcu_client is not None:
+            self._last_connected = monotonic()
+        elif monotonic() - self._last_connected >= NOTHING_RUNS_AFTER_SECONDS:
+            self._has_live_state = False
+            self._reducer.nothing_runs()
 
         state = self._apply_overrides(self._reducer.state)
         if self._has_live_state and not result.live_connected:
@@ -230,8 +263,7 @@ class AppController:
         if isinstance(payload, dict):
             result.live_connected = True
             self._has_live_state = True
-            if self._live_data_callback is not None:
-                self._live_data_callback(payload)
+            self._hand_on(payload)
             try:
                 await self._reducer.apply_live_client_data(payload)
             except Exception:

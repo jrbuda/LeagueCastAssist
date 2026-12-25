@@ -30,6 +30,7 @@ from league_cast_assist.models import MatchState
 from league_cast_assist.music.library import MusicLibrary
 from league_cast_assist.music.paths import media_root
 from league_cast_assist.music.playback import PlaybackEngine
+from league_cast_assist.net import options
 from league_cast_assist.resources import app_icon_path, seed_music_db_path
 from league_cast_assist.ui.control_page import ControlPage
 from league_cast_assist.ui.debug_dialog import DebugSimulationDialog
@@ -416,7 +417,7 @@ class MainWindow(QMainWindow):
         client = HubClient(
             hub.base_url,
             TokenStore(),
-            httpx.Client(timeout=10),
+            httpx.Client(**options(timeout=10)),
             user_id=hub.user_id,
             user_name=hub.user_name,
             server=hub.server,

@@ -67,6 +67,7 @@ class MatchStateReducer:
         self._last_events: list[dict[str, Any]] = []
         self._ability_cache: dict[tuple[object, ...], list[AbilityState]] = {}
         self._last_game_time: float | None = None
+        self._lineup: set[tuple[str | None, str, str | None]] = set()
         self._game_stalled: bool = False
 
     @property
@@ -79,6 +80,11 @@ class MatchStateReducer:
             self._state.source = "lcu"
             self._state.status = f"League client connected: {phase}"
         return self._state
+
+    def nothing_runs(self) -> None:
+        """The League client is gone, and with it whoever would say that the game ended."""
+        self._state.phase = "Disconnected"
+        self._state.source = "none"
 
     def apply_gameflow_session(self, payload: dict | None) -> MatchState:
         """Takes the match ID, which the client also gives while spectating."""
@@ -155,6 +161,7 @@ class MatchStateReducer:
         return self._state
 
     async def apply_live_client_data(self, payload: dict) -> MatchState:
+        self._forget_other_game(payload.get("allPlayers"))
         game_data = payload.get("gameData") if isinstance(payload.get("gameData"), dict) else {}
         game_time = float_or_none(game_data.get("gameTime"))
         if game_time is not None:
@@ -237,7 +244,7 @@ class MatchStateReducer:
             champion_id = int_or_none(raw_player.get("championId"))
             if champion_id is None:
                 champion_id = self._static_data.champion_id_for_name(
-                    string_or_none(raw_player.get("championName"))
+                    champion_name_of(raw_player)
                 )
             if champion_id:
                 champion_ids.add(champion_id)
@@ -254,7 +261,7 @@ class MatchStateReducer:
         champion_id = int_or_none(raw_player.get("championId"))
         champion_name = string_or_none(raw_player.get("championName"))
         if champion_id is None:
-            champion_id = self._static_data.champion_id_for_name(champion_name)
+            champion_id = self._static_data.champion_id_for_name(champion_name_of(raw_player))
 
         champion = await self._static_data.champion(champion_id) if champion_id else None
         abilities = self._abilities_from_champion(champion)
@@ -657,6 +664,24 @@ class MatchStateReducer:
         self._state.item_value_samples = self._state.item_value_samples[-720:]
         self._last_sample_monotonic = now
 
+    def _forget_other_game(self, players: Any) -> None:
+        """The graph is about one game: start again when others are playing."""
+        if not isinstance(players, list):
+            return
+        lineup = {
+            (riot_id_from_payload(raw), str(raw.get("team")), champion_name_of(raw))
+            for raw in players
+            if isinstance(raw, dict)
+        }
+        if not lineup:
+            return
+        # Somebody may be missing while the game loads, so compare what is in both.
+        if self._lineup and not (lineup <= self._lineup or self._lineup <= lineup):
+            self._state.item_value_samples = []
+            self._last_sample_monotonic = 0.0
+            self._last_game_time = None
+        self._lineup = lineup
+
     def _handle_timeline_jump(self, new_game_time: float) -> None:
         if self._last_game_time is None or not self._state.item_value_samples:
             return
@@ -709,6 +734,12 @@ def display_name_from_payload(payload: dict[str, Any]) -> str | None:
             return value.strip()
 
     return None
+
+
+def champion_name_of(raw_player: dict[str, Any]) -> str | None:
+    """Prefers the name that is the same in every language of the League client."""
+    raw = string_or_none(raw_player.get("rawChampionName"))
+    return raw or string_or_none(raw_player.get("championName"))
 
 
 def riot_id_from_payload(payload: dict[str, Any]) -> str | None:
