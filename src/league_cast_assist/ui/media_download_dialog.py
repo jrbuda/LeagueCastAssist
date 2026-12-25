@@ -159,8 +159,6 @@ class MediaDownloadDialog(QDialog):
         QMessageBox.critical(self, "Media download failed", message)
 
     def _on_worker_finished(self) -> None:
-        if self._thread is not None:
-            self._thread.deleteLater()
         self._thread = None
         self._worker = None
         self._download.setEnabled(True)

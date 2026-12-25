@@ -722,8 +722,6 @@ class SettingsDialog(QDialog):
             self._download_status.setText("All in-game CommunityDragon data downloaded")
 
     def _download_thread_finished(self) -> None:
-        if self._download_thread is not None:
-            self._download_thread.deleteLater()
         self._download_thread = None
         self._download_worker = None
 
