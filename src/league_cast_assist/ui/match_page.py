@@ -11,10 +11,12 @@ from PySide6.QtWidgets import (
 )
 
 from league_cast_assist.config import AppSettings
+from league_cast_assist.data.room_match import RoomMatch
 from league_cast_assist.models import AbilityState, ItemState, MatchState, PlayerState
 from league_cast_assist.ui.detail_panel import DetailPanel
 from league_cast_assist.ui.graph import ItemValueGraphPanel
 from league_cast_assist.ui.image_loader import ImageLoader
+from league_cast_assist.ui.room_match_bar import RoomMatchBar
 from league_cast_assist.ui.widgets import RoleComparisonPanel, TeamPanel
 
 
@@ -24,9 +26,15 @@ class MatchPage(QWidget):
     page_title = "Match"
     status_message = Signal(str)
 
-    def __init__(self, settings: AppSettings, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        settings: AppSettings,
+        parent: QWidget | None = None,
+        room_match: RoomMatch | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("MatchPage")
+        self._room_match = room_match or RoomMatch()
         self._settings = settings
         self._state = MatchState()
         self._image_loader = ImageLoader()
@@ -92,6 +100,12 @@ class MatchPage(QWidget):
         main_splitter.setSizes([420, 340])
         root_layout.addWidget(main_splitter, stretch=1)
 
+        # Under the match, so that nothing moves when it comes or goes.
+        self.room_bar = RoomMatchBar(
+            self._room_match, self._settings.telestrator.match_delay_seconds
+        )
+        root_layout.addWidget(self.room_bar)
+
     # ── state ──────────────────────────────────────────────────────────────
     @property
     def state(self) -> MatchState:
@@ -105,6 +119,7 @@ class MatchPage(QWidget):
         self._red_panel.update_team(state.red_team)
         self._graph_panel.update_state(state)
         self._update_loading(state)
+        self.room_bar.on_match_state(state)
         if was_loading and not state.loading_active:
             self.refresh_images()
 

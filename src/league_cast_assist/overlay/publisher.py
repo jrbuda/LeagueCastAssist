@@ -39,6 +39,13 @@ class LiveGame:
     def update(self, all_game_data: dict[str, Any]) -> None:
         self._latest = (self._clock(), all_game_data)
 
+    def newest(self) -> tuple[float, dict[str, Any]] | None:
+        """How many seconds old it is, and the data; None once the game is gone."""
+        latest = self._latest
+        if latest is None or self._clock() - latest[0] > GAME_LOST_AFTER:
+            return None
+        return self._clock() - latest[0], latest[1]
+
     def roster(self) -> dict[str, Any]:
         """What to publish now. One missed poll does not end the game; ten seconds do."""
         latest = self._latest

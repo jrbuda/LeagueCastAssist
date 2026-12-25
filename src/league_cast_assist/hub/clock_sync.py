@@ -13,6 +13,9 @@ DRIFT = 3.0  # seconds the spectator clock may be off its course before a new sy
 
 _CLOCK = re.compile(r"(?:([0-9]{1,2}):([0-9]{2})|([0-9]{1,3})):([0-9]{2})")
 
+# A simulation, or a match the producer shares: neither is a spectator game here.
+NOT_THIS_PC = ("debug", "room")
+
 
 def parse_clock(text: str) -> int:
     """Seconds of ``m:ss``, ``mm:ss`` or ``h:mm:ss``. ValueError for anything else."""
@@ -46,7 +49,9 @@ def clock_report(state: MatchState, now: float, trim: float) -> dict[str, float]
     None without a running game, or while the League client does not say which match it is.
     """
     game_time, polled_at = state.game_time_seconds, state.game_time_polled_at
-    if state.source == "debug" or state.match_id is None or game_time is None or polled_at is None:
+    if state.source in NOT_THIS_PC or state.match_id is None:
+        return None
+    if game_time is None or polled_at is None:
         return None
     age = now - polled_at
     if age > FRESH_FOR:
@@ -80,7 +85,7 @@ class SpectatorClock:
         draft). Going back in time is not enough: a producer may rewind to watch again.
         """
         game_time, polled_at = state.game_time_seconds, state.game_time_polled_at
-        if state.source == "debug" or game_time is None or polled_at is None:
+        if state.source in NOT_THIS_PC or game_time is None or polled_at is None:
             return False
         if self._game_time is not None and polled_at == self._polled_at:
             return False  # nothing new from the game client

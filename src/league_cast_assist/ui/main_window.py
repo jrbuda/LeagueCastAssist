@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from league_cast_assist import __version__
 from league_cast_assist.config import AppSettings, load_settings, music_db_path, save_settings
 from league_cast_assist.data.game_activity import ActivityEvent, GameActivityTracker
+from league_cast_assist.data.room_match import RoomMatch
 from league_cast_assist.hub.client import HubClient
 from league_cast_assist.hub.token_store import TokenStore
 from league_cast_assist.models import MatchState
@@ -220,7 +221,8 @@ class MainWindow(QMainWindow):
         header.addWidget(title)
         header.addSpacing(12)
 
-        self._match_page = MatchPage(self._settings)
+        self._room_match = RoomMatch()
+        self._match_page = MatchPage(self._settings, room_match=self._room_match)
         self._music_page = MusicPage(
             self._settings,
             self._library,
@@ -239,6 +241,15 @@ class MainWindow(QMainWindow):
             save_settings=lambda: save_settings(self._settings),
         )
         self._tabs.addTab(self._control_page, "Control")
+        self._telestrator_page.set_match_sharing(
+            self._room_match,
+            self._control_page.live_game_data.newest,
+            lambda: {
+                "blue": self._state.blue_team.display_name,
+                "red": self._state.red_team.display_name,
+            },
+        )
+        self._match_page.room_bar.delay_changed.connect(self._remember_match_delay)
         for page, text in (
             (self._match_page, "Players, items and graphs of the match on this PC"),
             (
@@ -452,7 +463,7 @@ class MainWindow(QMainWindow):
     def _start_worker(self) -> None:
         self._restart_after_stop = False
         self._thread, self._worker = start_data_worker(
-            self._settings, self._control_page.live_game_data.update
+            self._settings, self._control_page.live_game_data.update, self._room_match
         )
         self._worker.state_updated.connect(self._update_state)
         self._worker.status_updated.connect(self._league_status.setText)
@@ -461,6 +472,10 @@ class MainWindow(QMainWindow):
         self._worker.finished.connect(self._on_worker_finished)
         self._thread.finished.connect(self._on_thread_finished)
         self._thread.start()
+
+    def _remember_match_delay(self, seconds: int) -> None:
+        self._settings.telestrator.match_delay_seconds = seconds
+        save_settings(self._settings)
 
     def _restart_worker(self) -> None:
         if self._worker is not None and self._thread is not None and self._thread.isRunning():
