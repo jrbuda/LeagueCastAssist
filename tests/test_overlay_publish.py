@@ -376,3 +376,20 @@ def test_it_is_a_tab_for_signed_in_users(qapp, hub, ring) -> None:  # noqa: ANN0
     assert control.tabs.isTabVisible(index)
     control.shutdown()
     assert control._publisher._stop.is_set()
+
+
+def test_a_game_without_roles_keeps_its_order_and_says_so(page, rig, relay) -> None:  # noqa: ANN001
+    """Sorted by name, a card would sit beside another player's portrait."""
+    rig.claim()
+    rig.run(1)
+    assert page.order.isHidden()
+    game = fixture("normal.input")
+    rig.playing = {**game, "allPlayers": [{**p, "position": ""} for p in game["allPlayers"]]}
+    rig.run(6)
+    assert not page.order.isHidden()
+    for side, riot_side in (("blue", "ORDER"), ("red", "CHAOS")):
+        as_listed = [p["riotId"] for p in game["allPlayers"] if p["team"] == riot_side]
+        assert [p["displayName"] for p in normalize(rig.playing)[side]] == as_listed
+    rig.playing = None
+    rig.run(20)
+    assert page.order.isHidden()
