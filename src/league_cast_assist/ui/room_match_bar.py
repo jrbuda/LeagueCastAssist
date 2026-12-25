@@ -103,7 +103,13 @@ class RoomMatchBar(QWidget):
         paused = " (paused)" if self._room.paused else ""
         if own_game:
             return f"This is your own game. The producer's is at {clock}{paused}."
-        return f"Match from {sender}, at {clock}{paused}. You do not need to spectate."
+        if not self._room.delay:
+            return f"Match from {sender}, at {clock}{paused}. You do not need to spectate."
+        shown = self._room.clock_shown()
+        theirs = f"{sender} is at {clock}{paused}."
+        if shown is None:
+            return f"The match shows here in a moment. {theirs}"
+        return f"Showing {format_clock(shown)}. {theirs} You do not need to spectate."
 
     def _delay_changed(self, seconds: int) -> None:
         self._room.delay = float(seconds)

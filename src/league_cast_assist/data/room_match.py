@@ -84,6 +84,18 @@ class RoomMatch:
         until = self._clock() - self.delay
         return next((s for s in reversed(tuple(self._shared)) if s.taken_at <= until), None)
 
+    def clock_shown(self) -> float | None:
+        """What the producer's game clock showed ``delay`` ago: the match that is on the page."""
+        shown = self.to_show()
+        if shown is None:
+            return None
+        after = next((s for s in tuple(self._shared) if s.taken_at > shown.taken_at), None)
+        if after is None:
+            return self.clock_now()
+        if after.game_time == shown.game_time:
+            return shown.game_time
+        return shown.game_time + self._clock() - self.delay - shown.taken_at
+
     @property
     def paused(self) -> bool:
         shared = tuple(self._shared)[-2:]

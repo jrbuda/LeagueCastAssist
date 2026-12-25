@@ -69,6 +69,10 @@ def test_the_question_and_its_tick_in_settings(qapp) -> None:  # noqa: ANN001
     from league_cast_assist.ui.settings_dialog import SettingsDialog
 
     question = LeaguePlaybackDialog()
+    assert question.details.isHidden()
+    question.more.click()
+    assert not question.details.isHidden()
+    assert r"Config\game.cfg" in question.details.text()
     question.accept()
     assert question.result() == 1
     dialog = SettingsDialog(AppSettings(), MatchState())

@@ -725,7 +725,9 @@ class MainWindow(QMainWindow):
         if state.source == "none":
             self._set_pill("● League client not connected", "StatusPillIdle")
             return
-        phase = state.phase or "Connected"
+        phase = state.phase or "None"
+        if phase == "None":  # League's word for: the client is open, nothing goes on
+            phase = "League client connected"
         self._set_pill(f"● {phase}", "StatusPillMusic")
 
     def _set_pill(self, text: str, object_name: str) -> None:

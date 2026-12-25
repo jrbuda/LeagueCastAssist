@@ -14,6 +14,7 @@ from league_cast_assist.config import AppSettings
 from league_cast_assist.data import controller as controller_module
 from league_cast_assist.data.controller import AppController
 from league_cast_assist.data.game_activity import is_in_game
+from league_cast_assist.data.match_state import MatchStateReducer
 from league_cast_assist.data.playback_sync import (
     PlaybackSync,
     SyncError,
@@ -209,6 +210,18 @@ def test_a_delay_shows_an_older_share() -> None:
     room.put(share(604))
     now[0] = 105.5
     assert room.to_show().game_time == 600
+    assert room.clock_shown() == pytest.approx(600.6)  # the share was 0.1 s old
+    assert room.clock_now() == pytest.approx(605.6)
+    now[0] = 108.0
+    room.put(share(604))  # paused
+    now[0] = 111.0
+    assert room.clock_shown() == 604
+
+
+def test_the_idle_client_is_not_called_none() -> None:
+    state = MatchStateReducer(None, None, None)
+    assert state.apply_lcu_phase("None").status == "League client connected"
+    assert state.apply_lcu_phase("Lobby").status == "League client connected: Lobby"
 
 
 # ── the Match tab ──────────────────────────────────────────────────────────
@@ -520,6 +533,9 @@ def test_the_bar_shows_up_with_a_shared_match_and_syncs(qapp) -> None:
     room.put({**share(605), "from": "prod"})
     bar.refresh()
     assert not bar.isHidden()
+    assert "in a moment. prod is at 10:05" in bar.text.text()  # 3 s later, as set
+    room.delay = 0
+    bar.refresh()
     assert "Match from prod, at 10:05" in bar.text.text()
     assert not bar.sync.isEnabled() and not bar.delay.isHidden()
     bar.on_match_state(MatchState(source="liveclient"))
