@@ -98,7 +98,8 @@ def build_router(
         code_challenge_method: str = "",
         state: str = "",
     ) -> Response:
-        if not redirect_port.isdigit() or not 1024 <= int(redirect_port) <= 65535:
+        port = int(redirect_port) if re.fullmatch(r"[0-9]{4,5}", redirect_port) else 0
+        if not 1024 <= port <= 65535:
             raise bad("redirect_port", "Field 'redirect_port' must be a port from 1024 to 65535.")
         if code_challenge_method != "S256":
             raise bad("code_challenge_method", "Field 'code_challenge_method' must be S256.")
@@ -115,7 +116,7 @@ def build_router(
             db.conn.execute(
                 "INSERT INTO auth_pending(state, redirect_port, code_challenge, lca_state, "
                 "expires_at) VALUES(?, ?, ?, ?, ?)",
-                (server_state, int(redirect_port), code_challenge, state, now + PENDING_TTL),
+                (server_state, port, code_challenge, state, now + PENDING_TTL),
             )
         return RedirectResponse(discord.authorize_url(server_state), status_code=302)
 
@@ -197,9 +198,17 @@ def build_router(
             # The gate runs before rotation: if it refuses or Discord is down, the
             # client's retry with the same token must not look like reuse.
             access, servers = _gate_or_raise(
-                row.user_id, row.user_name, "auth.refresh", body.server
+                row.user_id, row.user_name, "auth.refresh", body.server, signed_in=True
             )
-            tokens.rotate_refresh(row)
+            pair = tokens.pair(
+                row.user_id,
+                row.user_name,
+                access.tier,
+                access.scopes,
+                server=access.server,
+                servers=servers,
+                replaces=body.refresh_token,
+            )
         except RefreshReused as reused:
             log.warning("refresh token reuse for %s; family revoked", reused.row.user_id)
             audit_auth(
@@ -210,15 +219,6 @@ def build_router(
                 "family revoked",
             )
             raise HubError(401, "token_invalid", "The refresh token is not valid.") from None
-        pair = tokens.pair(
-            row.user_id,
-            row.user_name,
-            access.tier,
-            access.scopes,
-            row.family_id,
-            server=access.server,
-            servers=servers,
-        )
         audit_auth("auth.refresh", row.user_id, row.user_name, "ok", access.tier, access.server)
         return JSONResponse(pair, headers={"Cache-Control": "no-store"})
 
@@ -231,11 +231,16 @@ def build_router(
         return {"ok": True}
 
     def _gate_or_raise(
-        user_id: str, name: str, action: str, server: str | None = None
+        user_id: str,
+        name: str,
+        action: str,
+        server: str | None = None,
+        *,
+        signed_in: bool = False,
     ) -> tuple[Access, list[dict[str, str]]]:
         """Access on ``server`` (or the default one), and every server the user may use."""
         try:
-            found = gate.accesses(user_id)
+            found = gate.accesses(user_id, signed_in=signed_in)
         except DiscordError as exc:
             log.warning("gate lookup failed: %s", exc)
             raise HubError(502, "upstream_failed", "Discord did not answer the hub.") from None

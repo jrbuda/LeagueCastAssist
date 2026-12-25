@@ -47,6 +47,10 @@ def needs_machines(resource: str) -> bool:
     return RESOURCE_SERVICE[kind_of(resource)] == "leaguestream"
 
 
+def kept_of(claim: Claim, gone: list[str]) -> list[str]:
+    return [r for r in claim.resources if r not in gone]
+
+
 def modes_in(resources: list[str]) -> set[str]:
     return {kind for r in resources if (kind := kind_of(r)) in MODE_KINDS}
 
@@ -329,9 +333,20 @@ class ClaimStore:
             self._expire_due(conn, records)
             claim = self._held_by(conn, claim_id, actor)
             self._same_server(claim, actor)
-            if self._lost_access(claim, actor.scopes):
+            lost = self._lost(claim, actor.scopes)
+            if lost and (
+                claim.server != self.settings.discord_guild_id or not kept_of(claim, lost)
+            ):
                 self._end(conn, records, claim, actor)
             else:
+                if lost:
+                    # Else it would block a resource that its holder may not even use.
+                    self._drop(conn, claim, lost)
+                    records.append(
+                        self._record(
+                            claim, "claim.change", actor, f"access removed: {','.join(lost)}"
+                        )
+                    )
                 claim.renewed_at = int(self.clock())
                 claim.renew_count += 1
                 conn.execute(
@@ -361,23 +376,26 @@ class ClaimStore:
             self._expire_due(conn, records)
             for claim in self._load(conn, "id = ? AND ended_at IS NULL", (claim_id,)):
                 gone = [r for r in claim.resources if needs_machines(r)]
-                kept = [r for r in claim.resources if r not in gone]
-                conn.executemany(
-                    "DELETE FROM claim_resources WHERE claim_id = ? AND resource = ?",
-                    [(claim.id, r) for r in gone],
-                )
-                if not kept:
+                self._drop(conn, claim, gone)
+                if not claim.resources:
                     conn.execute(
                         "UPDATE claims SET ended_at = ?, end_reason = 'idle' WHERE id = ?",
                         (int(self.clock()), claim.id),
                     )
                 records.append(self._record(claim, "claim.idle_release", detail=",".join(gone)))
 
-    def _lost_access(self, claim: Claim, scopes: tuple[str, ...]) -> bool:
-        """On a test server, whether the claim needs a scope the user no longer has."""
-        if claim.server == self.settings.discord_guild_id:
-            return False
-        return any(RESOURCE_SCOPE[kind_of(r)] not in scopes for r in claim.resources)
+    @staticmethod
+    def _drop(conn: sqlite3.Connection, claim: Claim, gone: list[str]) -> None:
+        conn.executemany(
+            "DELETE FROM claim_resources WHERE claim_id = ? AND resource = ?",
+            [(claim.id, r) for r in gone],
+        )
+        claim.resources = kept_of(claim, gone)
+
+    @staticmethod
+    def _lost(claim: Claim, scopes: tuple[str, ...]) -> list[str]:
+        """What the claim holds without the scope for it."""
+        return [r for r in claim.resources if RESOURCE_SCOPE[kind_of(r)] not in scopes]
 
     def _end(
         self,
@@ -386,7 +404,9 @@ class ClaimStore:
         claim: Claim,
         actor: Actor,
     ) -> None:
-        claim.ended_at, claim.end_reason = int(self.clock()), "tester access removed"
+        home = claim.server == self.settings.discord_guild_id
+        claim.ended_at = int(self.clock())
+        claim.end_reason = "access removed" if home else "tester access removed"
         conn.execute(
             "UPDATE claims SET ended_at = ?, end_reason = ? WHERE id = ?",
             (claim.ended_at, claim.end_reason, claim.id),
@@ -401,7 +421,7 @@ class ClaimStore:
             self._expire_due(conn, records)
             for claim in self._live(conn):
                 theirs = (claim.server, claim.user_id) == (server, user_id)
-                if theirs and self._lost_access(claim, scopes):
+                if theirs and self._lost(claim, scopes):
                     self._end(conn, records, claim, actor)
 
     def server_of(self, claim_id: str) -> str:

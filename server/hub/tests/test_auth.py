@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 
 import manage
 from app.discord_api import AUTHORIZE_URL
+from app.errors import HubError
 from app.main import create_app
 from conftest import FakeClock
 
@@ -251,7 +252,7 @@ def test_auth_code_older_than_60_seconds_refused(hub, discord, real_clock):
     assert resp.status_code == 400
 
 
-@pytest.mark.parametrize("port", ["80", "1023", "65536", "0", "abc", "", "-5000", "5555.0"])
+@pytest.mark.parametrize("port", ["80", "1023", "65536", "0", "abc", "", "-5000", "5555.0", "٥555"])
 def test_start_refuses_ports_outside_range(hub, port):
     resp = hub.get(
         "/hub/auth/start",
@@ -386,6 +387,7 @@ def test_refresh_rotates(hub, discord):
 def test_reused_refresh_token_revokes_family(hub, discord, auth_settings):
     first = sign_in(hub, discord, ALICE, "Alice")
     second = hub.post("/hub/auth/refresh", json={"refresh_token": first["refresh_token"]}).json()
+    second = hub.post("/hub/auth/refresh", json={"refresh_token": second["refresh_token"]}).json()
     reuse = hub.post("/hub/auth/refresh", json={"refresh_token": first["refresh_token"]})
     assert reuse.status_code == 401
     assert reuse.json()["error"] == "token_invalid"
@@ -395,6 +397,41 @@ def test_reused_refresh_token_revokes_family(hub, discord, auth_settings):
     reuse_rows = [a for a in audit_lines(auth_settings) if a["action"] == "token.reuse_detected"]
     assert len(reuse_rows) == 1
     assert reuse_rows[0]["actor_id"] == ALICE
+
+
+def refresh(hub, pair):
+    return hub.post("/hub/auth/refresh", json={"refresh_token": pair["refresh_token"]})
+
+
+def test_a_lost_answer_does_not_sign_out(hub, discord, real_clock):
+    first = sign_in(hub, discord, ALICE)
+    lost = refresh(hub, first).json()
+    real_clock.advance(30)
+    lost_too = refresh(hub, first).json()
+    real_clock.advance(29)
+    got = refresh(hub, first)
+    assert got.status_code == 200
+    assert refresh(hub, got.json()).status_code == 200
+    # Whoever turns up with an answer that was replaced ends the sign-in for everybody.
+    for pair in (lost, lost_too, got.json()):
+        assert refresh(hub, pair).status_code == 401
+
+
+def test_a_rotated_token_is_dead_after_a_minute(hub, discord, real_clock):
+    first = sign_in(hub, discord, ALICE)
+    second = refresh(hub, first).json()
+    real_clock.advance(61)
+    assert refresh(hub, first).status_code == 401
+    assert refresh(hub, second).status_code == 401
+
+
+def test_sign_out_wins_over_a_refresh_under_way(hub, discord):
+    first = sign_in(hub, discord, ALICE)
+    tokens = hub.app.state.tokens
+    row = tokens.check_refresh(first["refresh_token"])
+    tokens.revoke_family(row.family_id)
+    with pytest.raises(HubError):
+        tokens.pair(ALICE, "Alice", "producer", (), replaces=first["refresh_token"])
 
 
 def test_refresh_reruns_the_gate(hub, discord, real_clock):
@@ -416,9 +453,22 @@ def test_gate_result_is_cached_for_60_seconds(hub, discord, real_clock):
     assert discord.member_calls == calls + 1
 
 
+def test_an_hour_without_discord_signs_nobody_out(hub, discord, real_clock):
+    pair = sign_in(hub, discord, ALICE)
+    discord.fail = True
+    for minutes in (2, 30, 59):
+        real_clock.now += minutes * 60 - (real_clock.now - pair.setdefault("t0", real_clock.now))
+        answer = refresh(hub, pair)
+        assert answer.status_code == 200
+        pair = {**answer.json(), "t0": pair["t0"]}
+    # What the hub itself knows still counts at once.
+    hub.app.state.tiers.clear_role(ROLE_PRODUCER)
+    assert refresh(hub, pair).status_code == 403
+
+
 def test_discord_down_on_refresh_is_upstream_failed(hub, discord, real_clock):
     pair = sign_in(hub, discord, ALICE)
-    real_clock.advance(61)
+    real_clock.advance(3601)
     discord.fail = True
     resp = hub.post("/hub/auth/refresh", json={"refresh_token": pair["refresh_token"]})
     assert resp.status_code == 502
@@ -427,7 +477,7 @@ def test_discord_down_on_refresh_is_upstream_failed(hub, discord, real_clock):
 
 def test_refused_refresh_leaves_the_token_usable(hub, discord, real_clock, auth_settings):
     pair = sign_in(hub, discord, ALICE)
-    real_clock.advance(61)
+    real_clock.advance(3601)
     discord.fail = True
     down = hub.post("/hub/auth/refresh", json={"refresh_token": pair["refresh_token"]})
     assert down.status_code == 502

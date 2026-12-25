@@ -43,6 +43,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from . import __version__, admin_api, audit, auth, claims_api, errors, owner_api, service_api
+from .body_limit import BodyLimit
 from .claims import ClaimStore
 from .config import Settings
 from .db import Database
@@ -107,7 +108,7 @@ def create_app(
     keystore = KeyStore(settings.key_dir, clock=clock)
     audit_log = audit.AuditLog(settings.audit_dir, clock=clock)
     database = Database(settings.db_path)
-    http = httpx.Client(timeout=10.0, transport=discord_transport)
+    http = httpx.Client(timeout=5.0, transport=discord_transport)
     discord = DiscordClient(settings, http)
     tiers = TierStore(database, settings, clock)
     testers = TesterStore(database, settings, clock)
@@ -205,6 +206,7 @@ def create_app(
     app.state.power = power
     app.state.services = services
     errors.install(app)
+    app.add_middleware(BodyLimit)
 
     router = APIRouter(prefix="/hub")
 
@@ -251,6 +253,7 @@ def create_app(
         claims_api.build_router(
             store=claim_store,
             testers=testers,
+            gate=gate,
             tokens=tokens,
             feed=feed,
             limiter=RateLimiter(60, 60.0, clock),
@@ -263,6 +266,7 @@ def create_app(
             tiers=tiers,
             grants=grants,
             claims=claim_store,
+            gate=gate,
             tokens=tokens,
             directory=directory,
             audit_log=audit_log,
