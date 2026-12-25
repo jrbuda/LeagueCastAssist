@@ -180,6 +180,22 @@ def lineup(payload: dict[str, Any]) -> set[tuple[str, str]]:
 
 
 # ── the setting ────────────────────────────────────────────────────────────
+RIOTS_RECORD = Path(
+    "C:/ProgramData/Riot Games/Metadata/league_of_legends.live/"
+    "league_of_legends.live.product_settings.yaml"
+)
+
+
+def recorded_league_folder(record: Path | None = None) -> Path | None:
+    """Where Riot's installer put League, on whichever drive. League need not run."""
+    try:
+        text = (record or RIOTS_RECORD).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    found = re.search(r"""^\s*product_install_full_path:\s*["']?([^"'\r\n]+)""", text, re.M)
+    return Path(found.group(1).strip()) if found else None
+
+
 def game_settings_file() -> Path | None:
     """``Config/game.cfg`` of the League on this PC."""
     folders: list[Path] = []
@@ -189,15 +205,34 @@ def game_settings_file() -> Path | None:
                 folders.append(Path(process.exe()).parent.parent)
         except (psutil.Error, OSError):
             continue
-    lockfile = ClientDiscovery().find_lockfile()
-    if lockfile is not None:
-        folders.append(lockfile.parent)
+    recorded = recorded_league_folder()
+    if recorded is not None:
+        folders.append(recorded)
+    if (path := _settings_in(folders)) is not None:
+        return path
+    lockfile = ClientDiscovery().find_lockfile()  # can take seconds
+    folders = [lockfile.parent] if lockfile is not None else []
     folders += [path.parent for path in ClientDiscovery.DEFAULT_LOCKFILE_LOCATIONS]
-    for folder in folders:
-        path = folder / "Config" / "game.cfg"
-        if path.is_file():
-            return path
-    return None
+    return _settings_in(folders)
+
+
+def _settings_in(folders: list[Path]) -> Path | None:
+    paths = (folder / "Config" / "game.cfg" for folder in folders)
+    return next((path for path in paths if path.is_file()), None)
+
+
+def describe_playback_control() -> str:
+    """For Settings: whether it is on, and in which League."""
+    recorded = recorded_league_folder()  # first, as it is quick
+    path = _settings_in([recorded] if recorded else []) or game_settings_file()
+    if path is None:
+        return "LCA did not find League on this PC. It looks again at every start."
+    try:
+        text = path.read_bytes().decode("latin-1")
+    except OSError:
+        return f"LCA cannot read League's settings in {path.parent.parent}."
+    state = "on" if with_playback_control(text) == text else "off"
+    return f"Now {state} in {path.parent.parent}."
 
 
 def with_playback_control(text: str) -> str:
@@ -220,6 +255,7 @@ def switch_playback_control_on(path: Path | None = None) -> bool:
     """True once the setting is in the file. The game sees it at its next start."""
     path = path or game_settings_file()
     if path is None:
+        LOGGER.warning("Could not find League to switch its playback control on")
         return False
     try:
         before = path.read_bytes().decode("latin-1")  # any byte comes back as it was
