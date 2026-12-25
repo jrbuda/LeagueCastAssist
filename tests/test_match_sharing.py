@@ -6,12 +6,14 @@ import asyncio
 import json
 import socket
 import time
+from pathlib import Path
 
 import httpx
 import pytest
 
 from league_cast_assist.config import AppSettings
 from league_cast_assist.data import controller as controller_module
+from league_cast_assist.data import playback_sync
 from league_cast_assist.data.controller import AppController
 from league_cast_assist.data.game_activity import is_in_game
 from league_cast_assist.data.match_state import MatchStateReducer
@@ -435,6 +437,33 @@ def test_the_file_keeps_every_other_byte(tmp_path) -> None:
     assert path.read_bytes() == b"[General]\r\nEnableReplayApi=1\r\nName=\xe9\xff\r\n"
     assert [p.name for p in tmp_path.iterdir()] == ["game.cfg"]
     assert not switch_playback_control_on(tmp_path / "missing.cfg")
+
+
+def test_league_is_found_on_any_drive_while_it_is_closed(tmp_path, monkeypatch) -> None:
+    league = tmp_path / "Riot Games" / "League of Legends"
+    (league / "Config").mkdir(parents=True)
+    settings = league / "Config" / "game.cfg"
+    settings.write_text("[General]\nEnableReplayApi=0\n")
+    record = tmp_path / "product_settings.yaml"
+    record.write_text(
+        f'locale: "en_US"\nproduct_install_full_path: "{league.as_posix()}"\n'
+        f'product_install_root: "{tmp_path.as_posix()}"\n'
+    )
+    monkeypatch.setattr(playback_sync, "RIOTS_RECORD", record)
+    monkeypatch.setattr(playback_sync.psutil, "process_iter", lambda _: [])
+    assert playback_sync.game_settings_file() == settings
+    assert playback_sync.describe_playback_control() == f"Now off in {league}."
+    assert switch_playback_control_on()
+    assert playback_sync.describe_playback_control() == f"Now on in {league}."
+    record.unlink()
+    assert playback_sync.recorded_league_folder() is None
+
+
+def test_settings_say_so_when_league_is_not_found(monkeypatch) -> None:
+    monkeypatch.setattr(playback_sync, "RIOTS_RECORD", Path("no such file"))
+    monkeypatch.setattr(playback_sync, "game_settings_file", lambda: None)
+    assert "did not find League" in playback_sync.describe_playback_control()
+    assert not switch_playback_control_on()
 
 
 # ── the page and the bar ───────────────────────────────────────────────────

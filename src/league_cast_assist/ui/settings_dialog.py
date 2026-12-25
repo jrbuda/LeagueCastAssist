@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from league_cast_assist.config import AppSettings, music_db_path
+from league_cast_assist.data.playback_sync import describe_playback_control
 from league_cast_assist.models import MatchState
 from league_cast_assist.music.paths import media_root
 from league_cast_assist.ui.comms import (
@@ -153,6 +154,9 @@ class SettingsDialog(QDialog):
         )
         self._league_playback.setChecked(bool(self.settings.league_playback))
         layout.addWidget(self._league_playback)
+        self.league_playback_state = QLabel(describe_playback_control())
+        self.league_playback_state.setObjectName("Muted")
+        layout.addWidget(self.league_playback_state)
 
         form = QFormLayout()
         self._blue_team = QLineEdit(self.settings.team_name_overrides.get("blue", ""))
