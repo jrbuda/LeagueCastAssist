@@ -1,6 +1,6 @@
 # LCA integration contract
 
-**Status:** agreed (LeagueCastAssist#8). **Version:** 1.9.0.
+**Status:** agreed (LeagueCastAssist#8). **Version:** 1.10.0.
 
 This document is the single source of truth for how LeagueCastAssist (LCA), the LCA Hub,
 VoiceBots, the overlay relay and LeagueStream work together. Every integration issue is
@@ -85,6 +85,10 @@ A user may sign in only if they have access to at least one Discord server:
 Membership and roles are read by the hub's own Discord bot (`HUB_DISCORD_BOT_TOKEN`, the bot
 of the hub's Discord application, added to each server with no permissions) with
 `GET /guilds/{guild}/members/{user}`. `404` means not a member. Results are cached for 60 s.
+When Discord does not answer, a refresh (§3.4), a renew (§6.4) and the service API's user lookup
+(§8) use the last successful lookup for up to one hour, so an outage at Discord does not end a
+running show. A new sign-in or claim never does. Tiers, grants and testers are the hub's own data
+and count at once.
 
 Refusals show a page naming the reason (`not a member of The Archives`,
 `no LCA access for your roles`); they never mention test servers. The gate is re-evaluated on
@@ -180,6 +184,9 @@ action** on a service. One claim token per service that the claim touches.
   SHA-256 only. Lifetime **14 days**. **Rotated on every use**: the old one is dead.
 - **Reuse detection:** presenting an already-rotated refresh token revokes every refresh
   token in that sign-in (the "family") and records `token.reuse_detected` in the audit log.
+- **Lost answer:** for 60 s after its rotation, a token is accepted once more if the token that
+  replaced it was never used. The unused one is dead from then on, and presenting it is reuse.
+  Otherwise one dropped connection during a show would sign the producer out.
 - `POST /hub/auth/refresh` `{"refresh_token":"rt_…","server":"1439…"}`. Re-runs the gate
   (§2.3). `server` is optional and is how a user switches; without it the default server
   applies. A server the user has no access to → `403 not_permitted`, and the refresh token
@@ -222,7 +229,7 @@ board moves into the hub (§11.1).
 | Scope | Allows |
 |---|---|
 | `hub:claim` | Create, renew and release own claims |
-| `hub:admin` | Admin API (§4.3), force-release any claim |
+| `hub:admin` | Admin API (§4.3), force-release any claim. For every change the hub also checks that the user is an admin now; the token may be 10 minutes old |
 | `voicebots:view` | Status, channel list, speakers |
 | `voicebots:start` / `voicebots:stop` | Start / stop relays (one or all) |
 | `voicebots:mute` | Mute / unmute |
@@ -490,6 +497,10 @@ returns the claim as above. LCA asks with a sound and a window in front of the o
 time runs out, the next renew returns the claim without its LeagueStream resources, and LCA
 says why.
 
+A renew also takes out every resource whose scope the holder no longer has, so that it is free for
+others. If nothing is left (on a test server: if anything was taken out), the claim ends with
+`410 claim_ended`.
+
 ### 6.5 Change resources — `PATCH /hub/claims/{id}` (access token, holder only)
 
 Request: `{"add": ["autostream:thearchiveslol"], "remove": ["overlay:thearchiveslol"]}`.
@@ -553,7 +564,7 @@ use the hub for permissions and claims **on that user's behalf**.
     and scopes are for The Archives and each `servers` entry is `{"id","name","tier","scopes"}`
     for a server the user has access to (same rules as §4). Cached by the service for 60 s.
   - `POST /hub/svc/claims`, `POST /hub/svc/claims/{id}/renew`, `PATCH /hub/svc/claims/{id}`,
-    `DELETE /hub/svc/claims/{id}` → same as §6 but for the on-behalf-of user, and the response
+    `DELETE /hub/svc/claims/{id}`, `POST /hub/svc/claims/{id}/still-here` → same as §6 but for the on-behalf-of user, and the response
     carries no `claim_tokens` (the panel enforces claims itself). The claim records `via` =
     the service id. The browser renews through the panel every 30 s while the page is open.
     Create takes an optional `"server"`; without it the claim is on The Archives.
@@ -573,6 +584,8 @@ use the hub for permissions and claims **on that user's behalf**.
 | `/hub/auth/*` | 10 per minute per IP |
 | `/hub/claims*` | 60 per minute per user |
 | `/hub/svc/*` | 600 per minute per service |
+| `GET /hub/resources/events` | 6 open streams per user |
+| any request body to the hub | 64 KB, else `413 invalid_request` |
 | Overlay `POST /api/publish` | 30 per minute per channel |
 | LeagueStream friend requests | 20 names per minute per node |
 | LeagueStream `clock` | 60 per minute per claim |
