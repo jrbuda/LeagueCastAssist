@@ -326,7 +326,7 @@ class Stroke(TypedDict):
 
     points: list[float]
     colour: str
-    width: int
+    width: float
 
 
 class _HotkeyFilter(QAbstractNativeEventFilter):
@@ -484,6 +484,11 @@ def is_fullscreen_window(hwnd: int, window_rect: wintypes.RECT) -> bool:
     )
 
 
+def covers_monitor(hwnd: int, window_rect: wintypes.RECT) -> bool:
+    """Real fullscreen, where no title bar is left. A maximized window still has one."""
+    return not user32.IsZoomed(hwnd) and is_fullscreen_window(hwnd, window_rect)
+
+
 def list_windows() -> list[tuple[int, str]]:
     """Return ``(hwnd, title)`` for every visible titled top-level window."""
     results: list[tuple[int, str]] = []
@@ -555,10 +560,13 @@ def find_window(title: str) -> tuple[int, str]:
     return select_window(list_windows(), title)
 
 
-def client_geometry(
+def client_area(
     hwnd: int, mapping: _ScreenMapping | None = None
-) -> tuple[int, int, int, int] | None:
-    """Return the client rect of ``hwnd`` as ``(x, y, width, height)`` in Qt units."""
+) -> tuple[float, float, float, float] | None:
+    """Return the client rect of ``hwnd`` as ``(x, y, width, height)`` in Qt units.
+
+    Not rounded: at 125% or 150% a window rarely starts or ends on a whole Qt unit.
+    """
     rect = wintypes.RECT()
     origin = wintypes.POINT(0, 0)
     if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
@@ -569,7 +577,30 @@ def client_geometry(
     left, top = mapper.point(origin.x, origin.y)
     width = mapper.length(rect.right - rect.left)
     height = mapper.length(rect.bottom - rect.top)
-    return int(round(left)), int(round(top)), int(round(width)), int(round(height))
+    return left, top, width, height
+
+
+def fitted_picture(area: QRectF, aspect: float) -> QRectF:
+    """The largest picture of this shape in ``area``, centred, as video players show it."""
+    width = min(area.width(), area.height() * aspect)
+    height = width / aspect
+    return QRectF(
+        area.left() + (area.width() - width) / 2,
+        area.top() + (area.height() - height) / 2,
+        width,
+        height,
+    )
+
+
+def move_stroke(stroke: Stroke, old: QRectF, new: QRectF) -> None:
+    """Keep a stroke on the same spot of the picture when the picture moves."""
+    scale_x = new.width() / old.width()
+    scale_y = new.height() / old.height()
+    points = stroke["points"]
+    for index in range(0, len(points), 2):
+        points[index] = new.left() + (points[index] - old.left()) * scale_x
+        points[index + 1] = new.top() + (points[index + 1] - old.top()) * scale_y
+    stroke["width"] *= (scale_x + scale_y) / 2
 
 
 def distance_to_segment(
@@ -647,7 +678,12 @@ class TelestratorOverlay(QWidget):
         self._cache_valid = False
         self._status_until = 0.0
         self._last_erase_at: tuple[float, float] | None = None
-        self._manual_viewport: tuple[float, float, float, float, int, int] | None = None
+        # Where the picture can be, from the canvas's top left corner. It is larger than
+        # the canvas when the toolbar covers the top of the window.
+        self._picture_area: QRectF | None = None
+        # The box the user set by hand, for each window size: fullscreen and back again
+        # must not lose it.
+        self._manual_boxes: dict[tuple[int, int], QRectF] = {}
         self._calibrate_rect: QRectF | None = None
         self._calibrate_drag: dict[str, Any] | None = None
 
@@ -821,34 +857,60 @@ class TelestratorOverlay(QWidget):
         self.close()
 
     # ── drawing model ──────────────────────────────────────────────────────
+    def _area(self) -> QRectF:
+        if self._picture_area is not None:
+            return self._picture_area
+        return QRectF(0, 0, max(1, self.width()), max(1, self.height()))
+
+    def _area_size(self) -> tuple[int, int]:
+        area = self._area()
+        return round(area.width()), round(area.height())
+
+    def _manual_box(self) -> QRectF | None:
+        """The box set by hand for this window size, on the canvas."""
+        box = self._manual_boxes.get(self._area_size())
+        return None if box is None else box.translated(self._area().topLeft())
+
+    def _picture(self) -> QRectF:
+        return self._manual_box() or fitted_picture(self._area(), self._stream_aspect)
+
     def current_viewport(self) -> tuple[float, float, float, float]:
-        """Return the video rectangle inside the canvas as ``(x, y, w, h)``."""
-        canvas_w = max(1, self.width())
-        canvas_h = max(1, self.height())
+        """Return the video rectangle on the canvas as ``(x, y, w, h)``."""
+        picture = self._picture()
+        return picture.left(), picture.top(), picture.width(), picture.height()
 
-        if self._manual_viewport is not None:
-            x, y, width, height, saved_w, saved_h = self._manual_viewport
-            if (canvas_w, canvas_h) == (saved_w, saved_h):
-                return x, y, width, height
+    def _set_picture_area(self, area: QRectF) -> None:
+        """The window moved or changed size: what was drawn stays on its spot."""
+        if area == self._picture_area:
+            return
+        old, had_box, size = self._picture(), self._manual_box() is not None, self._area_size()
+        first = self._picture_area is None
+        self._picture_area = QRectF(area)
+        new = self._picture()
+        if first or new == old:
+            return
 
-            # Resizing invalidates manual calibration.
-            self._manual_viewport = None
-            LOGGER.info("Window resized. Using automatic mapping.")
-
-        aspect = self._stream_aspect
-        if canvas_w / canvas_h > aspect:
-            video_h = float(canvas_h)
-            video_w = canvas_h * aspect
-        else:
-            video_w = float(canvas_w)
-            video_h = canvas_w / aspect
-
-        return (
-            (canvas_w - video_w) / 2,
-            (canvas_h - video_h) / 2,
-            video_w,
-            video_h,
-        )
+        strokes = {id(stroke): stroke for stroke in self._strokes}
+        for action, payload in self._undo_stack:
+            if action == "draw":
+                strokes[id(payload)] = payload
+            else:  # erase keeps the place of each stroke too
+                for item in payload:
+                    stroke = item[1] if action == "erase" else item
+                    strokes[id(stroke)] = stroke
+        for stroke in strokes.values():
+            move_stroke(stroke, old, new)
+        self._last_erase_at = None
+        self._calibrate_drag = None
+        self._calibrate_rect = QRectF(new) if self._tool == "calibrate" else None
+        self._invalidate_strokes()
+        if had_box and self._area_size() != size and self._manual_box() is None:
+            self._show_status(
+                "The window has a new size, so the drawing area is automatic again. "
+                "Press Calibrate if it is off",
+                8.0,
+            )
+        self._refresh_button_styles()
 
     def projected_strokes(self) -> list[dict[str, Any]]:
         """Convert local canvas coordinates into the 1920x1080 relay canvas."""
@@ -938,14 +1000,14 @@ class TelestratorOverlay(QWidget):
         self.update()
 
     def use_auto_mapping(self) -> None:
-        self._manual_viewport = None
+        self._manual_boxes.pop(self._area_size(), None)
         self._calibrate_rect = None
         self._calibrate_drag = None
         self.set_tool("pen")
         LOGGER.info("Automatic aspect-ratio mapping enabled.")
 
     # ── mouse input (forwarded by the capture surface) ─────────────────────
-    def mouse_down(self, point: QPoint) -> None:
+    def mouse_down(self, point: QPoint | QPointF) -> None:
         x, y = point.x(), point.y()
         if self._tool == "calibrate":
             if self._calibrate_rect is None:
@@ -977,32 +1039,26 @@ class TelestratorOverlay(QWidget):
             self._last_erase_at = (x, y)
             self._erase_between(self._last_erase_at, self._last_erase_at)
 
-    def mouse_move(self, point: QPoint) -> None:
+    def mouse_move(self, point: QPoint | QPointF) -> None:
         x, y = point.x(), point.y()
 
         if self._tool == "calibrate":
             if self._calibrate_drag is not None:
                 drag = self._calibrate_drag
                 start_x, start_y = drag["start"]
+                area = self._area()  # its top can be under the toolbar
                 rect = dragged_rect(
-                    drag["rect"],
+                    drag["rect"].translated(-area.topLeft()),
                     drag["target"],
                     x - start_x,
                     y - start_y,
-                    float(self.width()),
-                    float(self.height()),
+                    area.width(),
+                    area.height(),
                 )
-                self._calibrate_rect = rect
+                self._calibrate_rect = rect.translated(area.topLeft())
                 self.update()
                 return
 
-            # Hover feedback: show the resize/move cursor the drag would use.
-            target = None
-            if self._calibrate_rect is not None:
-                target = calibration_target(float(x), float(y), self._calibrate_rect)
-            self._capture.setCursor(
-                CALIBRATE_CURSORS.get(target or "", Qt.CursorShape.CrossCursor)
-            )
             return
 
         if self._tool == "pen" and self._active_stroke is not None:
@@ -1013,22 +1069,28 @@ class TelestratorOverlay(QWidget):
             self._erase_between(self._last_erase_at, current)
             self._last_erase_at = current
 
+    def mouse_hover(self, point: QPoint | QPointF) -> None:
+        """Without a button held: show what a drag of the calibration box would do."""
+        if self._tool != "calibrate" or self._calibrate_rect is None:
+            return
+        target = calibration_target(point.x(), point.y(), self._calibrate_rect)
+        self._capture.setCursor(
+            CALIBRATE_CURSORS.get(target or "", Qt.CursorShape.CrossCursor)
+        )
+
     def mouse_up(self) -> None:
         if self._tool == "calibrate" and self._calibrate_drag is not None:
             self._calibrate_drag = None
             if self._calibrate_rect is not None:
-                snapped = snapped_rect(
-                    self._calibrate_rect, float(self.width()), float(self.height())
+                area = self._area()
+                box = snapped_rect(
+                    self._calibrate_rect.translated(-area.topLeft()),
+                    area.width(),
+                    area.height(),
                 )
-                self._calibrate_rect = snapped
-                self._manual_viewport = (
-                    snapped.left(),
-                    snapped.top(),
-                    snapped.width(),
-                    snapped.height(),
-                    self.width(),
-                    self.height(),
-                )
+                self._manual_boxes[self._area_size()] = box
+                snapped = self._calibrate_rect = box.translated(area.topLeft())
+                self._refresh_button_styles()
                 self._show_status(
                     "Drawing area set — adjust again, or press Draw to keep drawing", 6.0
                 )
@@ -1074,7 +1136,6 @@ class TelestratorOverlay(QWidget):
             self._undo_stack.append(("erase", removed))
             self._invalidate_strokes()
 
-    # ── painting ───────────────────────────────────────────────────────────
     # ── painting ───────────────────────────────────────────────────────────
     def _cached_pixel_size(self) -> QSize:
         ratio = self.devicePixelRatioF()
@@ -1250,7 +1311,7 @@ class TelestratorOverlay(QWidget):
             return
 
         mapping = screen_mapping(target)
-        geometry = client_geometry(target, mapping)
+        geometry = client_area(target, mapping)
         foreground = user32.GetForegroundWindow()
         if (
             user32.IsIconic(target)
@@ -1262,7 +1323,9 @@ class TelestratorOverlay(QWidget):
             self._hide_all()
             return
 
-        x, y, width, height = geometry
+        left, top, area_w, area_h = geometry
+        x, y = round(left), round(top)
+        width, height = round(left + area_w) - x, round(top + area_h) - y
         outer_rect = wintypes.RECT()
         user32.GetWindowRect(target, ctypes.byref(outer_rect))
         fullscreen = is_fullscreen_window(target, outer_rect)
@@ -1271,8 +1334,12 @@ class TelestratorOverlay(QWidget):
         )
         can_float_above = not fullscreen and outer_top >= TOOLBAR_HEIGHT + 6
         internal_bar = not fullscreen and not can_float_above
-        drawing_y = y + self._top_inset + (TOOLBAR_HEIGHT if internal_bar else 0)
+        # A window in fullscreen shows the picture everywhere: there is no title bar.
+        inset = 0 if covers_monitor(target, outer_rect) else self._top_inset
+        drawing_y = y + inset + (TOOLBAR_HEIGHT if internal_bar else 0)
         drawing_height = height - (drawing_y - y)
+        # The toolbar covers a part of the picture; it does not make the picture smaller.
+        picture_area = QRectF(left - x, top + inset - drawing_y, area_w, area_h - inset)
         self._target_rect = QRect(x, drawing_y, width, drawing_height)
 
         if fullscreen:
@@ -1293,7 +1360,7 @@ class TelestratorOverlay(QWidget):
             bar_y = (
                 outer_top - TOOLBAR_HEIGHT
                 if can_float_above
-                else y + self._top_inset
+                else y + inset
             )
             panel_width = width
 
@@ -1317,6 +1384,7 @@ class TelestratorOverlay(QWidget):
             self.setGeometry(x, drawing_y, width, drawing_height)
             self._capture.setGeometry(x, drawing_y, width, drawing_height)
             self._last_geometry = updated
+        self._set_picture_area(picture_area)
 
         if not self._showing:
             self.show()
@@ -1554,7 +1622,7 @@ class TelestratorOverlay(QWidget):
                 selected = key == self._tool
                 accent = UI_BLUE
             elif key == "auto":
-                selected = self._manual_viewport is None
+                selected = self._manual_box() is None
                 accent = UI_BLUE
             else:
                 selected = False
@@ -1597,16 +1665,17 @@ class _CaptureSurface(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self._overlay.mouse_down(event.position().toPoint())
+            self._overlay.mouse_down(event.position())
             event.accept()
             return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if event.buttons() & Qt.MouseButton.LeftButton:
-            self._overlay.mouse_move(event.position().toPoint())
+            self._overlay.mouse_move(event.position())
             event.accept()
             return
+        self._overlay.mouse_hover(event.position())
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:

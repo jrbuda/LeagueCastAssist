@@ -59,6 +59,16 @@ tab, moves their game to the moment yours shows. It needs a League setting
 (`EnableReplayApi` in League's `game.cfg`). LCA asks once, when it opens, whether it may switch that on; the
 answer can be changed in Settings → Interface. A spectator game that was already open has to be opened again. LCA never moves your own game, and shares nothing while you play in the match yourself.
 
+## Let your casters draw on the stream
+
+1. **You:** in **Telestrator** → *I'm producing*, copy the **OBS overlay** link into a Browser Source. Give it
+   the width and height of your OBS canvas and let it cover the whole canvas, or drawings land in the wrong place.
+2. **You:** share the same picture on Discord as OBS shows, with nothing cropped.
+3. **Casters:** pop the Discord stream out into its own window, press **Start drawing** and pick that window.
+
+Check it before the match: a caster draws a dot in each corner of the minimap. If the dots are off, they press
+**Calibrate** and drag the blue box to the edges of the picture. **Auto** goes back.
+
 ## VoiceBots
 
 Each team has its own bots. They listen to the team's voice channel and play it in the casters' channel.

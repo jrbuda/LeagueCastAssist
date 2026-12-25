@@ -296,6 +296,7 @@ class StrokePublisher:
                         for task in pending:
                             task.cancel()
                         await asyncio.gather(*pending, return_exceptions=True)
+                        self.connected = False
                         for task in done:
                             task.result()
 
