@@ -12,7 +12,6 @@ from league_cast_assist.telestrator.protocol import clean_age, clean_match, clea
 
 STALE_AFTER = 15.0  # seconds without news before the bar says so
 GONE_AFTER = 60.0
-KEEP = 150  # shares; one comes in every two seconds, and the longest delay is two minutes
 
 
 @dataclass(frozen=True)
@@ -33,8 +32,7 @@ class RoomMatch:
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
-        self._shared: deque[SharedMatch] = deque(maxlen=KEEP)
-        self.delay = 0.0  # seconds, for casters whose picture comes later than the data
+        self._shared: deque[SharedMatch] = deque(maxlen=2)  # two tell a pause
 
     def put(self, message: dict[str, Any]) -> None:
         if message.get("data") is None:
@@ -76,25 +74,6 @@ class RoomMatch:
     def fresh(self) -> bool:
         newest = self.newest
         return newest is not None and self._clock() - newest.taken_at < STALE_AFTER
-
-    def to_show(self) -> SharedMatch | None:
-        """The newest one that is old enough for this caster's picture."""
-        if self.newest is None:
-            return None
-        until = self._clock() - self.delay
-        return next((s for s in reversed(tuple(self._shared)) if s.taken_at <= until), None)
-
-    def clock_shown(self) -> float | None:
-        """What the producer's game clock showed ``delay`` ago: the match that is on the page."""
-        shown = self.to_show()
-        if shown is None:
-            return None
-        after = next((s for s in tuple(self._shared) if s.taken_at > shown.taken_at), None)
-        if after is None:
-            return self.clock_now()
-        if after.game_time == shown.game_time:
-            return shown.game_time
-        return shown.game_time + self._clock() - self.delay - shown.taken_at
 
     @property
     def paused(self) -> bool:

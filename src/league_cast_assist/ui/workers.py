@@ -17,6 +17,7 @@ from league_cast_assist.data.static_data import StaticDataService
 from league_cast_assist.models import MatchState
 from league_cast_assist.music.catalog import MediaCatalog, manifest_to_rows
 from league_cast_assist.music.library import MusicLibrary
+from league_cast_assist.ui.threads import KeptThread
 from league_cast_assist.update import UpdateRelease, UpdateService, fetch_release_notes
 
 LOGGER = logging.getLogger(__name__)
@@ -110,12 +111,9 @@ def start_data_worker(
     live_data_callback: LiveDataCallback | None = None,
     room_match: RoomMatch | None = None,
 ) -> tuple[QThread, DataWorker]:
-    thread = QThread()
+    thread = KeptThread()
     worker = DataWorker(settings, live_data_callback, room_match)
-    worker.moveToThread(thread)
-    thread.started.connect(worker.run)
-    worker.finished.connect(thread.quit)
-    worker.finished.connect(worker.deleteLater)
+    thread.carry(worker)
     return thread, worker
 
 
@@ -165,12 +163,9 @@ class StaticDataDownloadWorker(QObject):
 def start_static_data_download_worker(
     settings: AppSettings,
 ) -> tuple[QThread, StaticDataDownloadWorker]:
-    thread = QThread()
+    thread = KeptThread()
     worker = StaticDataDownloadWorker(settings)
-    worker.moveToThread(thread)
-    thread.started.connect(worker.run)
-    worker.finished.connect(thread.quit)
-    worker.finished.connect(worker.deleteLater)
+    thread.carry(worker)
     return thread, worker
 
 
@@ -204,12 +199,9 @@ class UpdateCheckWorker(QObject):
 
 
 def start_update_check_worker(current_version: str) -> tuple[QThread, UpdateCheckWorker]:
-    thread = QThread()
+    thread = KeptThread()
     worker = UpdateCheckWorker(current_version)
-    worker.moveToThread(thread)
-    thread.started.connect(worker.run)
-    worker.finished.connect(thread.quit)
-    worker.finished.connect(worker.deleteLater)
+    thread.carry(worker)
     return thread, worker
 
 
@@ -250,12 +242,9 @@ class UpdateDownloadWorker(QObject):
 
 
 def start_update_download_worker(release: UpdateRelease) -> tuple[QThread, UpdateDownloadWorker]:
-    thread = QThread()
+    thread = KeptThread()
     worker = UpdateDownloadWorker(release)
-    worker.moveToThread(thread)
-    thread.started.connect(worker.run)
-    worker.finished.connect(thread.quit)
-    worker.finished.connect(worker.deleteLater)
+    thread.carry(worker)
     return thread, worker
 
 
@@ -289,12 +278,9 @@ class ReleaseNotesWorker(QObject):
 
 
 def start_release_notes_worker(version: str) -> tuple[QThread, ReleaseNotesWorker]:
-    thread = QThread()
+    thread = KeptThread()
     worker = ReleaseNotesWorker(version)
-    worker.moveToThread(thread)
-    thread.started.connect(worker.run)
-    worker.finished.connect(thread.quit)
-    worker.finished.connect(worker.deleteLater)
+    thread.carry(worker)
     return thread, worker
 
 
@@ -337,12 +323,9 @@ class DebugDataWorker(QObject):
 
 
 def start_debug_data_worker(settings: AppSettings) -> tuple[QThread, DebugDataWorker]:
-    thread = QThread()
+    thread = KeptThread()
     worker = DebugDataWorker(settings)
-    worker.moveToThread(thread)
-    thread.started.connect(worker.run)
-    worker.finished.connect(thread.quit)
-    worker.finished.connect(worker.deleteLater)
+    thread.carry(worker)
     return thread, worker
 
 
@@ -402,12 +385,9 @@ def start_debug_simulation_worker(
     champion_ids: list[int],
     item_ids_by_player: list[list[int]],
 ) -> tuple[QThread, DebugSimulationWorker]:
-    thread = QThread()
+    thread = KeptThread()
     worker = DebugSimulationWorker(settings, champion_ids, item_ids_by_player)
-    worker.moveToThread(thread)
-    thread.started.connect(worker.run)
-    worker.finished.connect(thread.quit)
-    worker.finished.connect(worker.deleteLater)
+    thread.carry(worker)
     return thread, worker
 
 
@@ -484,13 +464,10 @@ def start_catalog_download_worker(
     verify_only: bool = False,
     access_token: Callable[[], str] | None = None,
 ) -> tuple[QThread, CatalogDownloadWorker]:
-    thread = QThread()
+    thread = KeptThread()
     worker = CatalogDownloadWorker(
         settings, media_root, library_db_path, verify_only, access_token
     )
-    worker.moveToThread(thread)
-    thread.started.connect(worker.run)
-    worker.finished.connect(thread.quit)
-    worker.finished.connect(worker.deleteLater)
+    thread.carry(worker)
     return thread, worker
 

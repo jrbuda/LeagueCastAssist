@@ -253,7 +253,6 @@ class MainWindow(QMainWindow):
                 "red": self._state.red_team.display_name,
             },
         )
-        self._match_page.room_bar.delay_changed.connect(self._remember_match_delay)
         self._match_page.room_bar.may_change_league = lambda: bool(self._settings.league_playback)
         for page, text in (
             (self._match_page, "Players, items and graphs of the match on this PC"),
@@ -491,10 +490,6 @@ class MainWindow(QMainWindow):
         self._thread.finished.connect(self._on_thread_finished)
         self._thread.start()
 
-    def _remember_match_delay(self, seconds: int) -> None:
-        self._settings.telestrator.match_delay_seconds = seconds
-        save_settings(self._settings)
-
     def _restart_worker(self) -> None:
         if self._worker is not None and self._thread is not None and self._thread.isRunning():
             self._restart_after_stop = True
@@ -520,8 +515,6 @@ class MainWindow(QMainWindow):
         self._match_page.refresh_images()
 
     def _on_thread_finished(self) -> None:
-        if self._thread is not None:
-            self._thread.deleteLater()
         self._thread = None
         self._worker = None
         if self._closing:
@@ -1078,16 +1071,12 @@ class MainWindow(QMainWindow):
         show_trouble(self, "Update Download Failed", traceback_text)
 
     def _on_update_check_finished(self) -> None:
-        if self._update_check_thread is not None:
-            self._update_check_thread.deleteLater()
         self._update_check_thread = None
         self._update_check_worker = None
         if self._closing:
             self.close()
 
     def _on_update_download_finished(self) -> None:
-        if self._update_download_thread is not None:
-            self._update_download_thread.deleteLater()
         self._update_download_thread = None
         self._update_download_worker = None
         if self._closing:
@@ -1145,8 +1134,6 @@ class MainWindow(QMainWindow):
             self._show_whats_new_dialog("")
 
     def _on_release_notes_finished(self) -> None:
-        if self._release_notes_thread is not None:
-            self._release_notes_thread.deleteLater()
         self._release_notes_thread = None
         self._release_notes_worker = None
         if self._closing:
@@ -1214,8 +1201,6 @@ class MainWindow(QMainWindow):
         show_trouble(self, "Debug data unavailable", traceback_text)
 
     def _on_debug_data_finished(self) -> None:
-        if self._debug_data_thread is not None:
-            self._debug_data_thread.deleteLater()
         self._debug_data_thread = None
         self._debug_data_worker = None
         if self._closing:
@@ -1256,8 +1241,6 @@ class MainWindow(QMainWindow):
         show_trouble(self, "Debug simulation failed", traceback_text)
 
     def _on_debug_simulation_finished(self) -> None:
-        if self._debug_simulation_thread is not None:
-            self._debug_simulation_thread.deleteLater()
         self._debug_simulation_thread = None
         self._debug_simulation_worker = None
         if self._closing:

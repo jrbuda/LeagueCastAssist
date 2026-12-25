@@ -280,7 +280,7 @@ class AppController:
                 LOGGER.exception("Error applying live client data payload")
 
     async def _take_room_match(self, result: PollResult) -> None:
-        shared = self._room_match.to_show() if self._room_match is not None else None
+        shared = self._room_match.newest if self._room_match is not None else None
         if result.live_connected:
             self._shown = None
             return

@@ -11,6 +11,7 @@ from league_cast_assist.resources import app_icon_path
 from league_cast_assist.single_instance import SingleInstance
 from league_cast_assist.ui.main_window import MainWindow
 from league_cast_assist.ui.theme import APP_STYLESHEET
+from league_cast_assist.ui.threads import KeptThread
 
 
 def main() -> int:
@@ -48,7 +49,9 @@ def main() -> int:
     window.show()
     instance.asked_to_show.connect(window.come_to_front)
 
-    return app.exec()
+    code = app.exec()
+    KeptThread.wait_for_all(3000)
+    return code
 
 
 if __name__ == "__main__":
