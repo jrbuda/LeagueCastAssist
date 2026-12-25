@@ -174,7 +174,7 @@ def test_no_claim_sends_nothing(api, portal) -> None:  # noqa: ANN001
     assert caught.value.code == "not_claimed" and portal.calls == []
 
 
-@pytest.mark.parametrize("answer", [(502, "<html>"), (200, {"nodes": None}), (500, {"ok": False})])
+@pytest.mark.parametrize("answer", [(418, "<html>"), (200, {"nodes": None}), (500, {"ok": False})])
 def test_an_answer_that_is_not_the_portals(api, portal, answer) -> None:  # noqa: ANN001
     portal.answers["/state"] = answer
     with pytest.raises(HubError) as caught:
@@ -466,3 +466,15 @@ def test_going_live_is_asked_first(page, claims, portal) -> None:  # noqa: ANN00
     page.confirm_live = lambda channel: asked.append(channel) or False
     page.start.click()
     assert asked == [CHANNEL] and portal.posts() == [] and page.workers == []
+
+
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_a_stream_server_that_is_off_is_said_in_plain_words(status) -> None:  # noqa: ANN001
+    """Cloudflare answers with a page of its own, not with ours."""
+    http = httpx.Client(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(status, text="<html>"))
+    )
+    with pytest.raises(HubError) as caught:
+        LeagueStreamClient(None, None, http=http)._send("GET", "/api/state", "token", 5)  # type: ignore[arg-type]
+    assert str(caught.value) == "The stream server is off or still starting."
+    assert caught.value.status == status

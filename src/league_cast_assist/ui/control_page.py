@@ -166,14 +166,14 @@ class ControlPage(QWidget):
         self._test_bar.setStyleSheet(YELLOW + "font-weight:bold;")
         self._test_bar.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self._test_bar)
-        self._power = QLabel()  # above the sub-tabs: it matters on each of them
+        # Under the sub-tabs, because these two matter on each of them. Above, everything would
+        # move whenever one comes or goes, and a click would hit another button.
+        self._power = QLabel()
         self._power.setTextFormat(Qt.TextFormat.PlainText)
         self._power.setWordWrap(True)
-        layout.addWidget(self._power)
-        self._banner = QLabel()  # the same: a lost claim stops what every tab does
+        self._banner = QLabel()  # a lost claim stops what every tab does
         self._banner.setTextFormat(Qt.TextFormat.PlainText)
         self._banner.setWordWrap(True)
-        layout.addWidget(self._banner)
         self._retry = QTimer(self)
         self._retry.setSingleShot(True)
         self._retry.setInterval(RETRY_MS)
@@ -207,6 +207,8 @@ class ControlPage(QWidget):
             self.tabs.setTabToolTip(index, text)
         self.tabs.currentChanged.connect(self._on_sub_tab)
         layout.addWidget(self.tabs, 1)
+        layout.addWidget(self._power)
+        layout.addWidget(self._banner)
         self._on_hub_changed()
 
     # ── layout ─────────────────────────────────────────────────────────────
