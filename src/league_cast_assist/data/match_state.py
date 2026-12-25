@@ -78,7 +78,12 @@ class MatchStateReducer:
         if phase:
             self._state.phase = phase
             self._state.source = "lcu"
-            self._state.status = f"League client connected: {phase}"
+            # League calls it "None" when the client is open and nothing goes on.
+            self._state.status = (
+                "League client connected"
+                if phase == "None"
+                else f"League client connected: {phase}"
+            )
         return self._state
 
     def nothing_runs(self) -> None:

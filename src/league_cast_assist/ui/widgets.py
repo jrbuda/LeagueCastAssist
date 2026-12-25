@@ -159,7 +159,9 @@ class TeamPanel(QFrame):
                 alignment=Qt.AlignmentFlag.AlignTop,
             )
         if not team.players:
-            placeholder = QLabel("Players appear here when a match is open on this PC")
+            placeholder = QLabel(
+                "Players appear here with a match on this PC, or in your producer's room"
+            )
             placeholder.setObjectName("Muted")
             placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self._content_layout.addWidget(placeholder)
