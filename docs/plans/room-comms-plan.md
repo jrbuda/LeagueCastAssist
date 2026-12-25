@@ -61,19 +61,30 @@ link when they press **Join room**.
 
 ### One conversation, several surfaces
 
-`CommsPanel` owns the scrollback UI but never touches the network. The page and
-the overlay own one room link each and feed the panel. That keeps the protocol
-in `telestrator/` and lets the same feed appear in the app tab, the detached
-window, the overlay panel and the browser control page.
+`RoomChat` (`ui/room_chat.py`) is the conversation of this LCA. The Telestrator page owns it and feeds it
+from its room link. The Messages tab, the message window, the popup and the toolbar's unread count only show
+it, so they cannot disagree.
 
 ### Identity
 
-The relay assigns `producer1`, `producer2`, … to blank producer names, and
-numbers a duplicate rather than refusing the second producer. The page's room
-link and the drawing publisher are separate sockets for the same person; they
-are allowed to use the same display name. If the relay assigns a name, the
-client stores it and reconnects with that name so a Wi-Fi blip cannot turn
-`producer` into `producer2`.
+One person is one name. Each LCA makes up an id when it starts (`person`) and gives it to both of its
+connections: the room link, which carries messages, and the drawing connection, which carries only
+drawings. The room gives both the same name, so a caster is listed once, as a caster, whether they draw
+or not. Without a name they become `caster1`, `caster2`, …; a producer becomes `producer`, `producer2`, ….
+A name that somebody else has is numbered (`Ann2`). The id is never shown to others. A connection without
+one is refused.
+
+### Sent, delivered, seen
+
+Under your own messages LCA shows how far they got:
+
+- nothing: the room has it.
+- **Delivered**: the other person's LCA has it.
+- **Seen**: somebody looked. The conversation was open in the window in front, or the pointer was on the
+  popup or the conversation. A popup that came and went unnoticed stays "delivered".
+
+A message to everyone names who saw it, then says "Seen by everyone". Only the sender is told. The room
+keeps this for the last 200 messages, without their text, and catches up after a lost connection.
 
 ### Privacy from the stream
 
@@ -102,7 +113,8 @@ turned off deliberately if messages are ever wanted on stream.
 | Replay history on join | yes |
 | Presence lists casters/producers, not viewers | yes |
 | Duplicate producer names numbered | yes |
-| Caster/producer may share a display name | yes |
+| A caster who also draws is listed once, under one name | yes |
+| Delivered and seen: only the sender hears it, private stays private | yes |
 | Blank-name reconnects keep the assigned name | yes |
 | Panel dedupe, recipient list, Enter-to-send | yes |
 | Corner placement for all four corners | yes |
@@ -130,4 +142,3 @@ turned off deliberately if messages are ever wanted on stream.
 - Encryption beyond the room password and TLS to the hosted relay.
 - Persisting chat to disk. Like drawings, the conversation is in-memory and
   disappears with the relay process; only the short replay buffer exists.
-- Message delivery receipts.

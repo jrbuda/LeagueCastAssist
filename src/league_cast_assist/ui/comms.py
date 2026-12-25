@@ -16,8 +16,12 @@ Three surfaces, one conversation:
     Windows display-affinity flag keeps it out of OBS/display captures by
     default, so prod notes cannot leak on air.
 
-The widgets never touch the network. The page/overlay owns the room link and
-feeds messages in, which keeps the relay protocol in one place.
+The widgets never touch the network. They show one ``RoomChat``, which the page
+feeds from its room link.
+
+"Seen" must mean that somebody looked: the conversation was open in the window in
+front, or the pointer was on the popup or the conversation. A popup that came and went
+unnoticed is only "delivered".
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from datetime import datetime
 from typing import Any
 
 from PySide6.QtCore import QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QMouseEvent
+from PySide6.QtGui import QCloseEvent, QGuiApplication, QMouseEvent
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -42,9 +46,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from league_cast_assist.ui.room_chat import MAX_MESSAGES, RoomChat
+
 LOGGER = logging.getLogger(__name__)
 
-MAX_PANEL_MESSAGES = 250
 MAX_POPUP_MESSAGES = 3
 POPUP_WIDTH = 360
 POPUP_MARGIN = 16
@@ -163,17 +168,12 @@ def apply_capture_exclusion(widget: QWidget, enabled: bool) -> bool:
 class CommsPanel(QWidget):
     """Scrollback, recipient picker and composer for one room."""
 
-    send_requested = Signal(str, str)  # text, recipient ("" = everyone)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, chat: RoomChat, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("CommsPanel")
-        self.self_name = ""
-        self._messages: list[dict[str, Any]] = []
-        self._ids: set[Any] = set()
-        self._peers: list[dict[str, str]] = []
-        self._cards: list[QWidget] = []
-        self._card_senders: list[str] = []
+        self.chat = chat
+        self._sent = ""  # typed here, not in another window
+        self._cards: list[tuple[QWidget, QLabel, dict[str, Any]]] = []
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -231,51 +231,50 @@ class CommsPanel(QWidget):
         self.setStyleSheet(_PANEL_STYLESHEET)
         self._empty_card = self._make_empty_card()
         self._feed_layout.insertWidget(0, self._empty_card)
-        self.set_connected(False)
+
+        for message in chat.messages:
+            self._append_card(message)
+        chat.added.connect(self._append_card)
+        chat.cleared.connect(self._clear)
+        chat.changed.connect(self._refresh)
+        chat.receipt_changed.connect(self._show_receipt)
+        chat.failed.connect(self._show_failure)
+        chat.added.connect(self._look)
+        application = QGuiApplication.instance()
+        if application is not None:
+            application.focusWindowChanged.connect(self._look)
+        self._refresh()
 
     # ── feed ───────────────────────────────────────────────────────────────
-    def add_message(self, message: dict[str, Any]) -> bool:
-        """Append one message; returns ``False`` for a duplicate or malformed one."""
-        if not isinstance(message, dict):
-            return False
-        text = message.get("text")
-        sender = message.get("sender")
-        if not isinstance(text, str) or not isinstance(sender, str):
-            return False
-
-        message_id = message.get("id")
-        if message_id is not None:
-            if message_id in self._ids:
-                return False
-            self._ids.add(message_id)
-
-        self._messages.append(message)
-        del self._messages[:-MAX_PANEL_MESSAGES]
-        self._append_card(message)
-        return True
-
-    def add_history(self, messages: list[dict[str, Any]]) -> None:
-        for message in messages:
-            self.add_message(message)
-
-    def add_system(self, text: str) -> None:
-        self._messages.append({"sender": "room", "role": "system", "text": text})
-        self._append_card(self._messages[-1])
-
-    def clear(self) -> None:
-        self._messages.clear()
-        self._ids.clear()
-        for card in self._cards:
-            card.hide()
-            card.setParent(None)
-            card.deleteLater()
+    def _clear(self) -> None:
+        for card, _receipt, _message in self._cards:
+            self._drop(card)
         self._cards.clear()
-        self._card_senders.clear()
         self._empty_card.setVisible(True)
+
+    @staticmethod
+    def _drop(card: QWidget) -> None:
+        card.hide()
+        card.setParent(None)
+        card.deleteLater()
 
     @property
     def message_count(self) -> int:
-        return len(self._messages)
+        return len(self._cards)
+
+    def _look(self, *_args: object) -> None:
+        """Whoever has the conversation in front of them has seen it."""
+        if self.isVisible() and self.window().isActiveWindow():
+            self.chat.mark_seen()
+
+    def showEvent(self, event) -> None:  # noqa: ANN001, N802
+        super().showEvent(event)
+        self._scroll_to_bottom()
+        self._look()
+
+    def enterEvent(self, event) -> None:  # noqa: ANN001, N802
+        super().enterEvent(event)
+        self.chat.mark_seen()
 
     def _make_empty_card(self) -> QLabel:
         empty = QLabel(
@@ -291,7 +290,7 @@ class CommsPanel(QWidget):
         was_at_bottom = scrollbar.value() >= scrollbar.maximum() - 24
         self._empty_card.setVisible(False)
         sender = str(message.get("sender") or "room")
-        own = bool(self.self_name) and sender == self.self_name
+        own = self.chat.is_own(message)
 
         card = QFrame()
         card.setObjectName("CommsMessageOwn" if own else "CommsMessage")
@@ -325,15 +324,17 @@ class CommsPanel(QWidget):
         text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         card_layout.addWidget(text)
 
+        receipt = _plain(self.chat.receipt_text(message))
+        receipt.setObjectName("CommsReceipt")
+        receipt.setAlignment(Qt.AlignmentFlag.AlignRight)
+        receipt.setWordWrap(True)
+        receipt.setVisible(bool(receipt.text()))
+        card_layout.addWidget(receipt)
+
         self._feed_layout.insertWidget(self._feed_layout.count() - 1, card)
-        self._cards.append(card)
-        self._card_senders.append(sender)
-        if len(self._cards) > MAX_PANEL_MESSAGES:
-            oldest = self._cards.pop(0)
-            self._card_senders.pop(0)
-            oldest.hide()
-            oldest.setParent(None)
-            oldest.deleteLater()
+        self._cards.append((card, receipt, message))
+        if len(self._cards) > MAX_MESSAGES:
+            self._drop(self._cards.pop(0)[0])
         if was_at_bottom:
             self._scroll_to_bottom()
 
@@ -341,48 +342,50 @@ class CommsPanel(QWidget):
         bar = self._feed.verticalScrollBar()
         QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
 
-    # ── people ─────────────────────────────────────────────────────────────
-    def set_peers(self, peers: list[dict[str, str]]) -> None:
-        self._peers = [
-            peer
-            for peer in peers
-            if isinstance(peer, dict) and isinstance(peer.get("name"), str)
-        ]
-        selected = self._target.currentData() or ""
+    def _show_receipt(self, message_id: object) -> None:
+        for _card, label, message in self._cards:
+            if message.get("id") == message_id:
+                label.setText(self.chat.receipt_text(message))
+                label.setVisible(bool(label.text()))
 
+    # ── people ─────────────────────────────────────────────────────────────
+    def _refresh(self) -> None:
+        """Connection, own name or the people in the room changed."""
+        chat = self.chat
+        selected = self._target.currentData() or ""
         self._target.blockSignals(True)
         self._target.clear()
         self._target.addItem("Everyone", "")
         for peer in sorted(
-            self._peers, key=lambda item: (str(item.get("role") or ""), item["name"])
+            chat.peers, key=lambda item: (str(item.get("role") or ""), item["name"])
         ):
-            name = peer["name"]
-            if name == self.self_name:
-                continue
-            role = peer.get("role") or "peer"
-            self._target.addItem(f"{name} · {role}", name)
-
+            if peer["name"] != chat.name:
+                role = peer.get("role") or "peer"
+                self._target.addItem(f"{peer['name']} · {role}", peer["name"])
         index = self._target.findData(selected)
-        self._target.setCurrentIndex(index if index >= 0 else 0)
+        if selected and index < 0:
+            # Never let a private message go to everyone because its reader left.
+            self._target.addItem(f"{selected} · left the room", selected)
+            index = self._target.count() - 1
+        self._target.setCurrentIndex(max(index, 0))
         self._target.blockSignals(False)
 
-    def set_connected(self, connected: bool, name: str = "") -> None:
-        if name and name != self.self_name:
-            self.self_name = name
-            for card, sender in zip(self._cards, self._card_senders, strict=True):
-                card.setObjectName(
-                    "CommsMessageOwn" if sender == self.self_name else "CommsMessage"
-                )
+        for card, _receipt, message in self._cards:
+            name = "CommsMessageOwn" if chat.is_own(message) else "CommsMessage"
+            if card.objectName() != name:
+                card.setObjectName(name)
                 card.style().unpolish(card)
                 card.style().polish(card)
-        self._input.setEnabled(connected)
-        self._target.setEnabled(connected)
-        self._send.setEnabled(connected)
-        if connected:
-            shown = self.self_name or "the room"
-            self._identity.setText(f"You are {shown}")
-        else:
-            self._identity.setText("Not connected")
+        for widget in (self._input, self._target, self._send):
+            widget.setEnabled(chat.connected)
+        self._identity.setText(
+            f"You are {chat.name or 'in the room'}" if chat.connected else "Not connected"
+        )
+
+    def _show_failure(self, detail: str, text: str) -> None:
+        self._identity.setText(detail)
+        if text and self._sent == text and not self._input.text():
+            self._input.setText(text)
 
     # ── actions ────────────────────────────────────────────────────────────
     def focus_composer(self) -> None:
@@ -392,9 +395,9 @@ class CommsPanel(QWidget):
         text = self._input.text().strip()
         if not text or not self._send.isEnabled():
             return
-        recipient = str(self._target.currentData() or "")
-        self.send_requested.emit(text, recipient)
+        self._sent = text
         self._input.clear()
+        self.chat.send(text, str(self._target.currentData() or ""))
         self._input.setFocus()
 
 
@@ -425,6 +428,11 @@ QLabel#CommsTime, QLabel#CommsTargetMessage {
     font-size: 10px;
 }
 QLabel#CommsTargetMessage { color: #f2d27a; }
+QLabel#CommsReceipt {
+    color: #7f8b9d;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    font-size: 10px;
+}
 QLabel#CommsText {
     color: #e6eaf2;
     font-family: 'Segoe UI', Arial, sans-serif;
@@ -467,10 +475,12 @@ class CommsWindow(QWidget):
 
     closed = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent, Qt.WindowType.Window)
+    def __init__(self, chat: RoomChat, parent: QWidget | None = None) -> None:
+        super().__init__(parent, Qt.WindowType.Window | Qt.WindowType.WindowStaysOnTopHint)
+        # Closing LCA must not wait for this window.
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setObjectName("CommsWindow")
-        self.setWindowTitle("LeagueCastAssist Comms")
+        self.setWindowTitle("LeagueCastAssist messages")
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.resize(430, 560)
         self._capture_hidden = True
@@ -495,7 +505,7 @@ class CommsWindow(QWidget):
         header.addWidget(self._always_on_top)
         layout.addLayout(header)
 
-        self.panel = CommsPanel(self)
+        self.panel = CommsPanel(chat, self)
         layout.addWidget(self.panel, 1)
 
     def open(self, *, activate: bool = True) -> None:  # noqa: A003 - Qt naming
@@ -541,9 +551,11 @@ class MessagePopup(QWidget):
     """Discord-style corner card for one to three recent messages."""
 
     activated = Signal()
+    looked_at = Signal(list)  # the messages it showed
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setObjectName("MessagePopup")
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -611,7 +623,9 @@ class MessagePopup(QWidget):
         self.show()
         self.raise_()
         apply_capture_exclusion(self, capture_hidden)
-        if not self._hovered:
+        if self._hovered:
+            self.looked_at.emit(list(self._messages))
+        else:
             self._timer.start(self._seconds * 1000)
 
     def set_capture_hidden(self, enabled: bool) -> None:
@@ -658,7 +672,7 @@ class MessagePopup(QWidget):
             text.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
             self._rows.addWidget(text)
 
-        hint = QLabel("Click to reply  ·  disappears on its own")
+        hint = QLabel("Point at it: the sender sees you read it  ·  Click to reply")
         hint.setObjectName("MessageHint")
         self._rows.addWidget(hint)
         self.adjustSize()
@@ -673,7 +687,12 @@ class MessagePopup(QWidget):
     def enterEvent(self, event) -> None:  # noqa: ANN001, N802
         self._hovered = True
         self._timer.stop()
+        self.looked_at.emit(list(self._messages))
         super().enterEvent(event)
+
+    def hideEvent(self, event) -> None:  # noqa: ANN001, N802
+        self._hovered = False  # the pointer does not "leave" a window that is gone
+        super().hideEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: ANN001, N802
         self._hovered = False
@@ -683,6 +702,7 @@ class MessagePopup(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            self.looked_at.emit(list(self._messages))
             self.activated.emit()
             self.hide()
             event.accept()

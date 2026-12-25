@@ -39,6 +39,8 @@ MAX_MESSAGE_BYTES = 2 * 1024 * 1024
 # few room-wide messages for somebody who joins late.
 MAX_CHAT_LENGTH = 500
 MAX_CHAT_HISTORY = 50
+# For how many messages the room remembers who got and saw them.
+MAX_RECEIPTS = 200
 
 # How many commentator layers and passive viewers a single room will hold.
 MAX_LAYERS = 16
@@ -66,6 +68,8 @@ MAX_MATCH_TEXT = 200
 NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")
 COLOUR_RE = re.compile(r"#[0-9a-fA-F]{6}")
 ROOM_RE = re.compile(r"[a-z0-9_-]{3,32}")
+# One running LCA. Its connections share it, so that the room knows they are one person.
+PERSON_RE = re.compile(r"[A-Za-z0-9]{8,64}")
 
 ROLES = ("caster", "viewer", "control")
 
@@ -125,6 +129,10 @@ def valid_canvas(value: Any) -> bool:
 
 def valid_name(value: Any) -> bool:
     return isinstance(value, str) and bool(NAME_RE.fullmatch(value))
+
+
+def valid_person(value: Any) -> bool:
+    return isinstance(value, str) and bool(PERSON_RE.fullmatch(value))
 
 
 def valid_room(value: Any) -> bool:

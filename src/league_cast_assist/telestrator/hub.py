@@ -26,7 +26,7 @@ import json
 import logging
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Any
 
 from league_cast_assist.telestrator.protocol import (
@@ -37,6 +37,7 @@ from league_cast_assist.telestrator.protocol import (
     MAX_LAYERS,
     MAX_LISTENERS,
     MAX_PRODUCERS,
+    MAX_RECEIPTS,
     clean_age,
     clean_match,
     clean_team_names,
@@ -72,7 +73,12 @@ class TelestratorHub:
         self.casters: dict[str, Any] = {}
         self.instances: dict[str, str] = {}
         self.producers: dict[str, Any] = {}
-        self.producer_instances: dict[str, str] = {}
+        # Which person a connection belongs to, and whether they produce or cast.
+        self.caster_people: dict[str, str] = {}
+        self.producer_people: dict[str, str] = {}
+        self.producer_roles: dict[str, str] = {}
+        # Who got and saw each of the last messages; never the text.
+        self.receipts: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.listeners: set[Any] = set()
         # Viewers still busy with the last picture, and which of those missed a newer one.
         self._sending: dict[Any, asyncio.Task[None]] = {}
@@ -133,26 +139,38 @@ class TelestratorHub:
             index += 1
         return f"caster{index}"
 
-    def next_producer_name(self, requested: str = "") -> str:
-        """A producer name that is free, numbering rather than refusing a clash.
+    def name_is_free(self, name: str, person: str) -> bool:
+        """Nobody else has this name, neither for drawing nor for messages."""
+        for names, people in (
+            (self.casters, self.caster_people),
+            (self.producers, self.producer_people),
+        ):
+            if name in names and people[name] != person:
+                return False
+        return True
 
-        Two people helping produce is normal, and neither should have to restart
-        because they both left the name blank.
-        """
+    def name_for(self, person: str, requested: str, kind: str, drawing: bool) -> str:
+        """The one name of this person, for messages and for drawing."""
+        other = self.producer_people if drawing else self.caster_people
+        for name, owner in other.items():
+            if owner == person:
+                return name
+        if not requested and kind == "caster":
+            return self.next_caster_name()
         base = requested or "producer"
-        if base not in self.casters and base not in self.producers:
-            return base
+        name, index = base, 2
+        while not self.name_is_free(name, person):
+            ending = str(index)
+            name, index = base[: 32 - len(ending)] + ending, index + 1
+        return name
 
-        index = 2
-        while f"{base}{index}" in self.casters or f"{base}{index}" in self.producers:
-            index += 1
-        return f"{base}{index}"
+    def can_join(self, kind: str) -> bool:
+        """Whether one more producer, or one more caster who only reads along, fits."""
+        same = sum(1 for role in self.producer_roles.values() if role == kind)
+        return same < (self.max_layers if kind == "caster" else self.max_producers)
 
     def can_add_caster(self, name: str) -> bool:
         return name in self.layers or len(self.layers) < self.max_layers
-
-    def can_add_producer(self) -> bool:
-        return len(self.producers) < self.max_producers
 
     def get_layer(self, name: str) -> dict[str, Any]:
         layer = self.layers.get(name)
@@ -188,13 +206,23 @@ class TelestratorHub:
     def payload(self) -> str:
         return json.dumps(self.snapshot(), separators=(",", ":"))
 
+    def people(self) -> dict[str, dict[str, Any]]:
+        """Everyone who can exchange messages. Drawing goes over a connection of its own."""
+        return {
+            self.producer_people[name]: {
+                "name": name,
+                "role": self.producer_roles[name],
+                "socket": socket,
+            }
+            for name, socket in self.producers.items()
+        }
+
     def peer_list(self) -> list[dict[str, str]]:
         """Everyone in the room who can exchange messages, in a stable order."""
-        peers = [{"name": name, "role": "caster"} for name in sorted(self.casters)]
-        peers.extend(
-            {"name": name, "role": "producer"} for name in sorted(self.producers)
-        )
-        return peers
+        peers = [
+            {"name": person["name"], "role": person["role"]} for person in self.people().values()
+        ]
+        return sorted(peers, key=lambda peer: (peer["role"], peer["name"]))
 
     def presence_payload(self) -> str:
         return json.dumps(
@@ -274,17 +302,13 @@ class TelestratorHub:
                 LOGGER.debug("room %s: could not deliver layers", self.code, exc_info=True)
 
     async def broadcast_presence(self) -> None:
-        """Tell drawing/producing peers who else is in the room.
+        """Tell everyone who else is in the room.
 
         Viewers are skipped: they are OBS pages, not people, and their only job
         is to render the drawing.
         """
-        sockets = [*self.casters.values(), *self.producers.values()]
-        if not sockets:
-            return
-
         message = self.presence_payload()
-        for socket in sockets:
+        for socket in list(self.producers.values()):
             try:
                 await socket.send_str(message)
             except Exception:  # noqa: BLE001 - a dead peer cleans up on its own
@@ -346,6 +370,7 @@ class TelestratorHub:
             self.layers.pop(name, None)
             socket = self.casters.pop(name, None)
             instance = self.instances.pop(name, "")
+            self.caster_people.pop(name, None)
             if socket is not None and not socket.closed:
                 self.removed.add(instance)
                 # Not awaited: the other side may never answer.
@@ -361,9 +386,7 @@ class TelestratorHub:
         await self.tell_producers()
         return None
 
-    async def handle_chat(
-        self, data: dict[str, Any], sender: str, role: str, socket: Any
-    ) -> str | None:
+    async def handle_chat(self, data: dict[str, Any], sender: str) -> str | None:
         """Deliver one room message, returning an error only to the sender.
 
         A room-wide message is appended to the short replay history so a caster
@@ -371,9 +394,6 @@ class TelestratorHub:
         deliberately not retained: it goes to the named peer and back to the
         sender, and nowhere else.
         """
-        if role not in ("caster", "control"):
-            return "this connection cannot send messages"
-
         text = normalise_chat_text(data.get("text"))
         if text is None:
             return f"message must be 1-{MAX_CHAT_LENGTH} visible characters"
@@ -382,43 +402,104 @@ class TelestratorHub:
         if target is None:
             return "that recipient name is not valid"
 
+        people = self.people()
+        key = self.producer_people[sender]
         message = {
             "type": "chat",
             "id": f"{self._message_session}-{self._next_message_id}",
             "sender": sender,
-            "role": "caster" if sender in self.casters else "producer",
+            "role": people[key]["role"],
             "text": text,
             "to": target,
             "at": time.time(),
         }
         self._next_message_id += 1
 
-        if target:
-            recipients = []
-            for candidate in (self.casters.get(target), self.producers.get(target)):
-                if candidate is not None:
-                    recipients.append(candidate)
-            if not recipients:
-                return f"{target} is not in the room"
-            recipients.append(socket)
-        else:
-            recipients = [*self.casters.values(), *self.producers.values()]
+        readers = {
+            other: person
+            for other, person in people.items()
+            if other != key and (not target or person["name"] == target)
+        }
+        if target and not readers:
+            return f"{target} is not in the room"
+        if not target:
             self.messages.append(message)
+        self.receipts[message["id"]] = {
+            "sender": key,
+            "readers": set(readers) if target else None,  # None: everyone in the room
+            "people": sorted(person["name"] for person in readers.values()),
+            "delivered": {},
+            "seen": {},
+        }
+        while len(self.receipts) > MAX_RECEIPTS:
+            self.receipts.popitem(last=False)
 
         self.touch()
-        payload = json.dumps(message, separators=(",", ":"))
-        delivered: set[int] = set()
-        for recipient in recipients:
-            if id(recipient) in delivered:
-                continue
-            delivered.add(id(recipient))
-            try:
-                await recipient.send_str(payload)
-            except Exception:  # noqa: BLE001 - a dead peer must not break the room
-                LOGGER.debug(
-                    "room %s: could not deliver message to %s", self.code, target or "room"
-                )
+        await self._send_all(
+            [person["socket"] for person in [people[key], *readers.values()]], message
+        )
         return None
+
+    async def _send_all(self, sockets: list[Any], message: dict[str, Any]) -> None:
+        payload = json.dumps(message, separators=(",", ":"))
+
+        async def send(socket: Any) -> None:
+            try:
+                await asyncio.wait_for(socket.send_str(payload), 1.0)
+            except Exception:  # noqa: BLE001 - a dead peer must not break the room
+                LOGGER.debug("room %s: could not deliver %s", self.code, message["type"])
+
+        # Side by side: one slow connection must not hold up the others.
+        await asyncio.gather(*(send(socket) for socket in sockets))
+
+    # ── delivered and seen ─────────────────────────────────────────────────
+    async def handle_receipt(self, data: dict[str, Any], name: str) -> None:
+        """Somebody's LCA got messages, or they looked at them. Only the sender hears it."""
+        ids = data.get("ids")
+        if not isinstance(ids, list) or len(ids) > MAX_RECEIPTS:
+            return
+        key = self.producer_people[name]
+        news: dict[str, set[str]] = {}
+        for message_id in ids:
+            receipt = self.receipts.get(message_id) if isinstance(message_id, str) else None
+            if receipt is None or key == receipt["sender"]:
+                continue
+            if receipt["readers"] is not None and key not in receipt["readers"]:
+                continue  # a private message to somebody else
+            before = len(receipt["delivered"]) + len(receipt["seen"])
+            receipt["delivered"][key] = name
+            if data.get("seen") is True:
+                receipt["seen"][key] = name
+            if len(receipt["delivered"]) + len(receipt["seen"]) != before:
+                news.setdefault(receipt["sender"], set()).add(message_id)
+
+        people = self.people()
+        for sender, changed in news.items():
+            if sender in people:
+                await self._send_all(
+                    [people[sender]["socket"]], self._receipts_message(sorted(changed))
+                )
+
+    def _receipts_message(self, ids: list[str]) -> dict[str, Any]:
+        return {
+            "type": "receipts",
+            "items": {
+                message_id: {
+                    "people": self.receipts[message_id]["people"],
+                    "delivered": sorted(self.receipts[message_id]["delivered"].values()),
+                    "seen": sorted(self.receipts[message_id]["seen"].values()),
+                }
+                for message_id in ids
+            },
+        }
+
+    def receipts_payload(self, name: str) -> str | None:
+        """What became of somebody's messages while their connection was away."""
+        key = self.producer_people[name]
+        ids = [each for each, receipt in self.receipts.items() if receipt["sender"] == key]
+        if not ids:
+            return None
+        return json.dumps(self._receipts_message(ids), separators=(",", ":"))
 
     # ── the producer's match ───────────────────────────────────────────────
     async def handle_match(self, data: dict[str, Any], sender: str) -> None:
@@ -474,27 +555,13 @@ class TelestratorHub:
         )
 
     # ── lifecycle ──────────────────────────────────────────────────────────
-    def name_taken_by_other(self, name: str, instance: str) -> bool:
-        """True when that name is live under a different client instance.
-
-        A reconnect (same instance, new socket) may take the slot back; a second
-        person typing the same display name may not, otherwise anyone with the
-        room code could kick a commentator off air by copying their name.
-        """
-        if name not in self.casters:
-            return False
-        return self.instances.get(name, "") != instance
-
-    def producer_name_taken_by_other(self, name: str, instance: str) -> bool:
-        """Whether a producer name is already held by a different connection."""
-        if name not in self.producers:
-            return False
-        return self.producer_instances.get(name, "") != instance
-
-    def attach_caster(self, name: str, socket: Any, instance: str = "") -> None:
+    def attach_caster(
+        self, name: str, socket: Any, person: str, instance: str = ""
+    ) -> None:
         """Register (or take over) a commentator slot."""
         self.casters[name] = socket
         self.instances[name] = instance
+        self.caster_people[name] = person
         layer = self.get_layer(name)
         layer["expires_at"] = None
         self.touch()
@@ -510,16 +577,20 @@ class TelestratorHub:
 
         self.casters.pop(name, None)
         self.instances.pop(name, None)
+        self.caster_people.pop(name, None)
         layer = self.layers.get(name)
         if layer is not None:
             layer["expires_at"] = time.monotonic() + self.linger_seconds
         self.touch()
         return True
 
-    def attach_producer(self, name: str, socket: Any, instance: str = "") -> None:
-        """Register a producer/control connection for chat and control commands."""
+    def attach_producer(
+        self, name: str, socket: Any, person: str, kind: str = "producer"
+    ) -> None:
+        """Register somebody's connection for messages and control commands."""
         self.producers[name] = socket
-        self.producer_instances[name] = instance
+        self.producer_people[name] = person
+        self.producer_roles[name] = kind
         self.touch()
 
     def detach_producer(self, name: str, socket: Any) -> bool:
@@ -528,7 +599,8 @@ class TelestratorHub:
             return False
 
         self.producers.pop(name, None)
-        self.producer_instances.pop(name, None)
+        self.producer_people.pop(name, None)
+        self.producer_roles.pop(name, None)
         if self.match is not None and self.match["from"] == name:
             self.match = None  # so that somebody else may share at once
         self.touch()

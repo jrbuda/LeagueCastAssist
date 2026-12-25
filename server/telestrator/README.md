@@ -8,7 +8,8 @@ GET /telestrator            -> overlay page (redirect-style proxy to /overlay)
 GET /telestrator/overlay    -> transparent page for an OBS Browser Source
 GET /telestrator/control    -> producer page: commentators, hide, clear
 GET /telestrator/health     -> {"ok": true, "rooms": n, "casters": [...], ...}
-WS  /telestrator/ws         -> ?role=caster|viewer|control&id=<caster>&room=<code>
+WS  /telestrator/ws         -> ?role=caster|viewer|control&id=<name>&room=<code>&person=<id>
+                               control also sends as=caster|producer; a viewer needs no person
 ```
 
 The relay is **multi-room**: any 3–32 character code (`a-z 0-9 - _`) opens its own room, and two people

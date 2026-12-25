@@ -16,6 +16,7 @@ from league_cast_assist.telestrator.client import ControlLink
 from league_cast_assist.telestrator.hub import TelestratorHub
 from league_cast_assist.telestrator.server import RelayServer, _Guesses
 from league_cast_assist.ui.comms import CommsPanel
+from league_cast_assist.ui.room_chat import RoomChat
 from league_cast_assist.ui.telestrator_page import TelestratorPage
 
 STROKE = {"colour": "#ff0000", "width": 7, "points": [1, 2, 3, 4]}
@@ -115,9 +116,11 @@ def test_a_slow_viewer_gets_the_newest_picture_in_the_end() -> None:
 def test_the_producer_sees_casters_come_draw_and_go(relay) -> None:  # noqa: ANN001
     async def scenario() -> None:
         async with aiohttp.ClientSession() as session:
-            producer = await session.ws_connect(f"{relay}?role=control&room=cast-one")
+            producer = await session.ws_connect(
+                f"{relay}?role=control&person=producer1&room=cast-one"
+            )
             caster = await session.ws_connect(
-                f"{relay}?role=caster&id=ana&instance=x1&room=cast-one"
+                f"{relay}?role=caster&person=anasperson&id=ana&instance=x1&room=cast-one"
             )
             hello = await _until(caster, "hello")
             await _until(producer, "snapshot", lambda d: "ana" in d["layers"])
@@ -136,7 +139,9 @@ def test_the_producer_sees_casters_come_draw_and_go(relay) -> None:  # noqa: ANN
             while not caster.closed:
                 await caster.receive(timeout=5)
             with pytest.raises(aiohttp.WSServerHandshakeError) as refused:
-                await session.ws_connect(f"{relay}?role=caster&id=ana&instance=x1&room=cast-one")
+                await session.ws_connect(
+                    f"{relay}?role=caster&person=anasperson&id=ana&instance=x1&room=cast-one"
+                )
             assert refused.value.status == 403
             await producer.close()
 
@@ -205,8 +210,9 @@ def test_drawing_can_start_again_after_the_window_closed(qapp) -> None:  # noqa:
 
 def test_what_others_type_is_never_markup(qapp) -> None:  # noqa: ANN001
     evil = '<img src="//example.invalid/s/x.png">'
-    panel = CommsPanel()
-    panel.add_message({"id": "1", "sender": evil, "text": evil, "to": evil, "at": 1})
+    chat = RoomChat()
+    panel = CommsPanel(chat)
+    chat.add({"id": "1", "sender": evil, "text": evil, "to": evil, "at": 1})
     shown = [label for label in panel.findChildren(QLabel) if "example.invalid" in label.text()]
     assert len(shown) == 3
     assert all(label.textFormat() == Qt.TextFormat.PlainText for label in shown)
