@@ -51,6 +51,7 @@ from league_cast_assist.telestrator.protocol import (
     parse_state,
     valid_name,
     valid_password,
+    valid_person,
 )
 from league_cast_assist.telestrator.rooms import RoomRegistry
 
@@ -216,6 +217,11 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
                 text="Display name must be 1-32 characters: letters, digits, - or _"
             )
 
+        person = request.query.get("person", "")
+        if role != "viewer" and not valid_person(person):
+            raise web.HTTPBadRequest(text="This LCA is too old. Get the newest version")
+        kind = "caster" if request.query.get("as") == "caster" else "producer"
+
         # Last, because it opens the room when nobody is there yet.
         if not guesses.allow(ip, f"{code}\n{password}"):
             raise web.HTTPTooManyRequests(
@@ -233,28 +239,13 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
             raise web.HTTPForbidden(text="The producer removed you from this room")
 
         if role == "caster":
-            # An empty display name is normal: the relay hands out caster1,
-            # caster2, ... so nobody has to pick one before drawing.
-            if not name:
-                name = room.next_caster_name()
-            if room.name_taken_by_other(name, instance):
-                raise web.HTTPConflict(text="That display name is already in this room")
+            name = room.name_for(person, name, "caster", drawing=True)
             if not room.can_add_caster(name):
                 raise web.HTTPForbidden(text="Room is full")
         elif role == "control":
-            requested, name = name, ""
-            if not room.can_add_producer() and requested not in room.producers:
-                raise web.HTTPForbidden(text="Too many producers in this room")
-            if requested:
-                # A second producer with the same name is numbered rather than
-                # refused: two people helping produce is the normal case.
-                name = (
-                    room.next_producer_name(requested)
-                    if room.producer_name_taken_by_other(requested, instance)
-                    else requested
-                )
-            else:
-                name = room.next_producer_name()
+            name = room.name_for(person, name, kind, drawing=False)
+            if name not in room.producers and not room.can_join(kind):
+                raise web.HTTPForbidden(text="Room is full")
         elif len(room.listeners) >= room.max_listeners:
             raise web.HTTPForbidden(text="Too many viewers")
 
@@ -270,7 +261,7 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
                     # Same commentator reconnecting: replace the dead socket.
                     await previous.close(code=4001, message=b"Replaced by a newer connection")
 
-                room.attach_caster(name, socket, instance)
+                room.attach_caster(name, socket, person, instance)
                 layer = room.get_layer(name)
                 await socket.send_json(
                     {
@@ -281,7 +272,6 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
                         "generation": layer["generation"],
                     }
                 )
-                await socket.send_str(room.history_payload())
                 LOGGER.info("room %s: commentator connected: %s", room.code, name)
                 await room.broadcast_presence()
                 await room.broadcast()
@@ -293,20 +283,22 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
                         code=4001, message=b"Replaced by a newer connection"
                     )
 
-                room.attach_producer(name, socket, instance)
+                room.attach_producer(name, socket, person, kind)
                 await socket.send_json(
                     {
                         "type": "hello",
                         "api": API_VERSION,
                         "room": room.code,
                         "producer": name,
-                        "features": ["match"],
                     }
                 )
                 # The producer page still needs the initial drawing snapshot;
                 # history and presence follow so the message panel starts warm.
                 await socket.send_str(room.payload())
                 await socket.send_str(room.history_payload())
+                receipts = room.receipts_payload(name)
+                if receipts is not None:
+                    await socket.send_str(receipts)
                 match = room.match_payload()
                 if match is not None:
                     await socket.send_str(match)
@@ -338,8 +330,16 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
 
                 if role == "control":
                     if data.get("type") == "chat":
-                        error = await room.handle_chat(data, name, "control", socket)
-                    elif data.get("type") == "match":
+                        error = await room.handle_chat(data, name)
+                        if error is not None:
+                            await socket.send_json(
+                                {"type": "error", "about": "chat", "detail": error}
+                            )
+                        continue
+                    if data.get("type") == "receipt":
+                        await room.handle_receipt(data, name)
+                        continue
+                    if data.get("type") == "match":
                         await room.handle_match(data, name)
                         continue
                     elif data.get("type") != "control":
@@ -350,12 +350,6 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
                         await socket.send_json({"type": "error", "detail": error})
 
                 elif role == "caster":
-                    if data.get("type") == "chat":
-                        error = await room.handle_chat(data, name, "caster", socket)
-                        if error is not None:
-                            await socket.send_json({"type": "error", "detail": error})
-                        continue
-
                     if data.get("type") != "state":
                         continue
 

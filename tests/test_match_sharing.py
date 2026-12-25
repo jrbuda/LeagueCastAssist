@@ -105,8 +105,8 @@ def test_something_nested_very_deep_is_refused() -> None:
 def test_the_room_passes_the_match_on_but_not_back(monkeypatch) -> None:
     room = TelestratorHub("friday")
     producer, caster = Socket(), Socket()
-    room.attach_producer("prod", producer)
-    room.attach_producer("cast", caster)
+    room.attach_producer("prod", producer, "p-prod")
+    room.attach_producer("cast", caster, "p-cast")
     asyncio.run(room.handle_match(share(), "prod"))
     assert producer.got == []
     assert caster.got[0]["from"] == "prod"
@@ -124,14 +124,14 @@ def test_the_producer_goes_before_somebody_who_only_spectates_too() -> None:
     async def scenario() -> list[str]:
         room = TelestratorHub("friday")
         watcher = Socket()
-        room.attach_producer("watcher", watcher)
+        room.attach_producer("watcher", watcher, "p-watcher")
         await room.handle_match(share(lead=False), "both")
         await room.handle_match(share(lead=False), "other")  # one at a time
         await room.handle_match(share(), "prod")  # the producer takes over
         await room.handle_match(share(lead=False), "both")
         await room.handle_match({"data": None}, "both")  # not theirs to end
         assert room.match is not None
-        room.attach_producer("prod", Socket())
+        room.attach_producer("prod", Socket(), "p-prod")
         room.detach_producer("prod", room.producers["prod"])
         await room.handle_match(share(lead=False), "both")  # free again at once
         return [message["from"] for message in watcher.got]
@@ -162,7 +162,7 @@ def test_a_match_travels_through_a_real_room() -> None:
     try:
         links[0].start()
         links[1].start()
-        wait_for(lambda: links[0].shares_match and links[1].shares_match)
+        wait_for(lambda: links[0].connected and links[1].connected)
         assert links[0].send_match(share())
         wait_for(lambda: seen.newest is not None)
         assert seen.newest.sender == "prod" and seen.newest.lead
@@ -450,7 +450,8 @@ def test_settings_say_so_when_league_is_not_found(monkeypatch) -> None:
 
 # ── the page and the bar ───────────────────────────────────────────────────
 class Link:
-    connected, shares_match, gave_up = True, True, False
+    connected, gave_up = True, False
+    kind = "producer"
     assigned_name = "me"
 
     def __init__(self) -> None:

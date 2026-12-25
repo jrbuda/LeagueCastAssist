@@ -24,7 +24,6 @@ import queue
 import random
 import threading
 import uuid
-from collections import deque
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode
@@ -58,8 +57,11 @@ class StrokePublisher:
         server_url: str,
         room: str = "",
         password: str = "",
+        person: str = "",
     ) -> None:
         self.caster_id = caster_id
+        # Shared with this LCA's ControlLink, so that the room gives both one name.
+        self._person = person or uuid.uuid4().hex
         self.room = normalise_room(room) or room
         self._server_url = server_url
         self._password = password
@@ -74,6 +76,7 @@ class StrokePublisher:
             room=self.room,
             password=password,
             instance=self.instance,
+            person=self._person,
         )
         self.connected = False
         self.assigned_name = ""
@@ -81,11 +84,6 @@ class StrokePublisher:
 
         self._lock = threading.Lock()
         self._clear_requests: queue.Queue[int] = queue.Queue()
-        self._chat_out: queue.Queue[str] = queue.Queue()
-        # Worker-thread events for the Qt thread: chat, history and presence.
-        # A short deque keeps a quiet overlay from growing without bound.
-        self._events: deque[dict[str, Any]] = deque(maxlen=300)
-        self._events_lock = threading.Lock()
 
         self._generation = 0
         self._waiting_for_clear = False
@@ -165,26 +163,6 @@ class StrokePublisher:
             self._latest = None
             self._version += 1
 
-    def drain_events(self) -> list[dict[str, Any]]:
-        """Return chat/presence events received since the last call."""
-        with self._events_lock:
-            events = list(self._events)
-            self._events.clear()
-        return events
-
-    def send_chat(self, text: str, to: str = "") -> bool:
-        """Queue a room message; ``False`` means the relay is not connected."""
-        if not self.connected:
-            return False
-        self._chat_out.put(
-            json.dumps({"type": "chat", "text": text, "to": to}, separators=(",", ":"))
-        )
-        return True
-
-    def _push_event(self, event: dict[str, Any]) -> None:
-        with self._events_lock:
-            self._events.append(event)
-
     # ── networking ─────────────────────────────────────────────────────────
     def _adopt_generation(self, generation: int) -> None:
         with self._lock:
@@ -202,13 +180,6 @@ class StrokePublisher:
         last_version = -1
 
         while not self._stop.is_set():
-            while True:
-                try:
-                    chatter = self._chat_out.get_nowait()
-                except queue.Empty:
-                    break
-                await socket.send_str(chatter)
-
             with self._lock:
                 version = self._version
                 payload = None if self._waiting_for_clear else self._latest
@@ -243,10 +214,6 @@ class StrokePublisher:
                 generation = data.get("generation")
                 if isinstance(generation, int):
                     self._adopt_generation(generation)
-                continue
-
-            if data.get("type") in {"chat", "chat_history", "presence"}:
-                self._push_event(data)
 
     async def _run(self) -> None:
         while not self._stop.is_set():
@@ -281,6 +248,7 @@ class StrokePublisher:
                                 room=self.room,
                                 password=self._password,
                                 instance=self.instance,
+                                person=self._person,
                             )
                         self._adopt_generation(int(hello.get("generation", 0)))
                         self.connected = True
@@ -355,20 +323,16 @@ class ControlLink:
         on_status: Callable[[bool], None] | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
         on_match: Callable[[dict[str, Any]], None] | None = None,
+        person: str = "",
+        kind: str = "producer",
     ) -> None:
         self.room = normalise_room(room) or room
         self._server_url = server_url
         self._password = password
         self._requested_name = display_name.strip()
-        self.instance = uuid.uuid4().hex
-        self.url = build_url(
-            server_url,
-            role="control",
-            room=self.room,
-            password=password,
-            id=display_name.strip(),
-            instance=self.instance,
-        )
+        self._person = person or uuid.uuid4().hex
+        self.kind = kind  # "producer" or "caster", for the others in the room
+        self.url = self._url()
         self.connected = False
         self.last_error = ""
         # True once the room has refused us and no further attempt is made.
@@ -379,8 +343,6 @@ class ControlLink:
         self._on_event = on_event
         # Called in this link's thread, because the clock in it must not wait for the UI.
         self._on_match = on_match
-        # False with a room server from before match data could be shared.
-        self.shares_match = False
 
         self._stop = threading.Event()
         self._stop_async: asyncio.Event | None = None
@@ -388,6 +350,17 @@ class ControlLink:
         self._socket: aiohttp.ClientWebSocketResponse | None = None
         self._thread = threading.Thread(
             target=self._thread_main, name="lca-telestrator-control", daemon=True
+        )
+
+    def _url(self) -> str:
+        return build_url(
+            self._server_url,
+            role="control",
+            room=self.room,
+            password=self._password,
+            id=self._requested_name,
+            person=self._person,
+            **{"as": self.kind},
         )
 
     def start(self) -> None:
@@ -434,10 +407,19 @@ class ControlLink:
         asyncio.run_coroutine_threadsafe(socket.send_str(message), loop)
         return True
 
+    def send_receipt(self, ids: list[str], seen: bool) -> bool:
+        """Tell the senders that their messages arrived here, or were looked at."""
+        loop, socket = self._loop, self._socket
+        if loop is None or socket is None or not self.connected:
+            return False
+        text = json.dumps({"type": "receipt", "ids": ids, "seen": seen})
+        asyncio.run_coroutine_threadsafe(socket.send_str(text), loop)
+        return True
+
     def send_match(self, message: dict[str, Any]) -> bool:
         """Share the match with the room; ``False`` when that is not possible now."""
         loop, socket = self._loop, self._socket
-        if loop is None or socket is None or not self.connected or not self.shares_match:
+        if loop is None or socket is None or not self.connected:
             return False
         text = json.dumps({**message, "type": "match"}, separators=(",", ":"))
         asyncio.run_coroutine_threadsafe(socket.send_str(text), loop)
@@ -474,7 +456,11 @@ class ControlLink:
                                 self.last_error = str(data.get("detail") or "command failed")
                                 LOGGER.warning("telestrator relay: %s", self.last_error)
                                 self._event(
-                                    {"type": "error", "detail": self.last_error}
+                                    {
+                                        "type": "error",
+                                        "about": data.get("about"),
+                                        "detail": self.last_error,
+                                    }
                                 )
                                 continue
 
@@ -487,7 +473,6 @@ class ControlLink:
                                     self._on_match(data)
                                 continue
                             if kind == "hello":
-                                self.shares_match = "match" in (data.get("features") or [])
                                 self.assigned_name = str(
                                     data.get("producer") or self.assigned_name
                                 )
@@ -499,16 +484,9 @@ class ControlLink:
                                     # reconnects; otherwise a blank-name producer
                                     # would climb producer1 -> producer2 -> ...
                                     self._requested_name = self.assigned_name
-                                    self.url = build_url(
-                                        self._server_url,
-                                        role="control",
-                                        room=self.room,
-                                        password=self._password,
-                                        id=self._requested_name,
-                                        instance=self.instance,
-                                    )
+                                    self.url = self._url()
                                 continue
-                            if kind in {"chat", "chat_history", "presence"}:
+                            if kind in {"chat", "chat_history", "presence", "receipts"}:
                                 self._event(data)
                                 continue
                             if kind == "snapshot" and self._on_snapshot is not None:

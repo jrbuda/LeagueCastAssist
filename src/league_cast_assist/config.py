@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 APP_NAME = "LeagueCastAssist"
 APP_AUTHOR = "LeagueCastAssist"
@@ -92,8 +92,6 @@ class TelestratorSettings(BaseModel):
     # The code this LCA made: whoever made the room is its producer.
     own_room_code: str = ""
     share_match: bool = True
-    # Legacy single-room key, migrated into room_code on load.
-    room_key: str = ""
     # Public address used to build the OBS/overlay links; empty means loopback.
     public_url: str = "https://lca.budaslounge.com/telestrator"
     # Window the drawing overlay attaches to (case-insensitive title substring).
@@ -118,13 +116,6 @@ class TelestratorSettings(BaseModel):
     # WDA_EXCLUDEFROMCAPTURE on Windows: the popup is visible to the person at
     # the PC but absent from OBS/display capture. This is the privacy default.
     message_hide_from_capture: bool = True
-
-    @model_validator(mode="after")
-    def _migrate_room_key(self) -> TelestratorSettings:
-        if not self.room_code and self.room_key:
-            self.room_code = self.room_key
-        self.room_key = ""
-        return self
 
 
 class HubSettings(BaseModel):

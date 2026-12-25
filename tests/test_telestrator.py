@@ -192,7 +192,7 @@ def test_disconnect_lingers_then_expires() -> None:
     async def scenario() -> None:
         hub = TelestratorHub(linger_seconds=0.05)
         socket_stub = object()
-        hub.attach_caster("caster1", socket_stub)
+        hub.attach_caster("caster1", socket_stub, "p-one")
         hub.layers["caster1"]["strokes"] = [stroke([0, 0])]
 
         assert hub.detach_caster("caster1", socket_stub) is True
@@ -214,7 +214,7 @@ def test_stale_socket_cannot_remove_the_new_owner() -> None:
     async def scenario() -> None:
         hub = TelestratorHub()
         old, new = object(), object()
-        hub.attach_caster("caster1", new)
+        hub.attach_caster("caster1", new, "p-one")
         hub.layers["caster1"]["strokes"] = [stroke([0, 0])]
 
         assert hub.detach_caster("caster1", old) is False
@@ -252,15 +252,15 @@ def test_hub_routes_messages_and_keeps_only_room_history() -> None:
     async def scenario() -> None:
         hub = TelestratorHub()
         alice, bob, producer = _StubSocket(), _StubSocket(), _StubSocket()
-        hub.attach_caster("alice", alice)
-        hub.attach_caster("bob", bob)
-        hub.attach_producer("producer", producer)
+        hub.attach_producer("alice", alice, "p-alice", "caster")
+        hub.attach_producer("bob", bob, "p-bob", "caster")
+        hub.attach_producer("producer", producer, "p-prod")
 
         assert await hub.handle_chat(
-            {"text": "everyone ready?", "to": ""}, "producer", "control", producer
+            {"text": "everyone ready?", "to": ""}, "producer"
         ) is None
         assert await hub.handle_chat(
-            {"text": "only for bob", "to": "bob"}, "producer", "control", producer
+            {"text": "only for bob", "to": "bob"}, "producer"
         ) is None
 
         room_frames = [frame for frame in alice.frames if frame.get("type") == "chat"]
@@ -288,10 +288,10 @@ def test_hub_rejects_a_direct_message_to_a_missing_peer() -> None:
     async def scenario() -> None:
         hub = TelestratorHub()
         producer = _StubSocket()
-        hub.attach_producer("producer", producer)
+        hub.attach_producer("producer", producer, "p-prod")
 
         error = await hub.handle_chat(
-            {"text": "hi", "to": "nobody"}, "producer", "control", producer
+            {"text": "hi", "to": "nobody"}, "producer"
         )
         assert error == "nobody is not in the room"
         assert not [frame for frame in producer.frames if frame.get("type") == "chat"]
@@ -301,8 +301,8 @@ def test_hub_rejects_a_direct_message_to_a_missing_peer() -> None:
 
 def test_hub_presence_lists_casters_and_producers_not_viewers() -> None:
     hub = TelestratorHub()
-    hub.attach_caster("alice", object())
-    hub.attach_producer("producer", object())
+    hub.attach_producer("alice", object(), "p-alice", "caster")
+    hub.attach_producer("producer", object(), "p-prod")
     hub.listeners.add(object())
 
     assert hub.peer_list() == [
@@ -370,7 +370,9 @@ def test_relay_at_end_to_end() -> None:
 
     async def scenario() -> None:
         async with aiohttp.ClientSession() as session:
-            caster = await session.ws_connect(f"{base}?role=caster&id=caster1&room={ROOM}")
+            caster = await session.ws_connect(
+                f"{base}?role=caster&person=person0001&id=caster1&room={ROOM}"
+            )
             hello = await caster.receive_json(timeout=5)
             assert hello["type"] == "hello"
             assert hello["room"] == ROOM
@@ -397,7 +399,7 @@ def test_relay_at_end_to_end() -> None:
             assert len(snapshot["layers"]["caster1"]["strokes"]) == 1
             assert snapshot["layers"]["caster1"]["connected"] is True
 
-            control = await session.ws_connect(f"{base}?role=control&room={ROOM}")
+            control = await session.ws_connect(f"{base}?role=control&person=person0002&room={ROOM}")
             await control.receive(timeout=5)  # initial snapshot
             await control.send_str(json.dumps({"type": "control", "action": "clear_all"}))
 
@@ -461,7 +463,9 @@ def test_rooms_are_isolated() -> None:
             first = json.loads((await other_viewer.receive(timeout=5)).data)
             assert "caster1" not in first["layers"]
 
-            caster = await session.ws_connect(f"{base}?role=caster&id=caster1&room=room-a")
+            caster = await session.ws_connect(
+                f"{base}?role=caster&person=person0003&id=caster1&room=room-a"
+            )
             await caster.receive_json(timeout=5)
 
             await caster.send_str(
@@ -538,7 +542,7 @@ def test_password_protects_a_room() -> None:
         async with aiohttp.ClientSession() as session:
             # The first connection creates the room and sets its password.
             owner = await session.ws_connect(
-                f"{base}?role=control&room=locked-room&password=hunter2"
+                f"{base}?role=control&person=person0004&room=locked-room&password=hunter2"
             )
             await owner.receive(timeout=5)
 
@@ -572,54 +576,19 @@ def test_blank_display_name_gets_a_numbered_one() -> None:
 
     async def scenario() -> None:
         async with aiohttp.ClientSession() as session:
-            first = await session.ws_connect(f"{base}?role=caster&room=auto-names")
+            first = await session.ws_connect(
+                f"{base}?role=caster&person=person0005&room=auto-names"
+            )
             hello = await first.receive_json(timeout=5)
             assert hello["caster"] == "caster1"
 
-            second = await session.ws_connect(f"{base}?role=caster&room=auto-names")
+            second = await session.ws_connect(
+                f"{base}?role=caster&person=person0006&room=auto-names"
+            )
             hello = await second.receive_json(timeout=5)
             assert hello["caster"] == "caster2"
 
             await second.close()
-            await first.close()
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        relay.stop()
-
-
-def test_duplicate_display_name_is_refused_not_stolen() -> None:
-    port = _free_port()
-    relay = RelayServer(port=port)
-    relay.start()
-    base = f"ws://127.0.0.1:{port}/ws"
-
-    async def scenario() -> None:
-        async with aiohttp.ClientSession() as session:
-            first = await session.ws_connect(
-                f"{base}?role=caster&id=alice&instance=one&room=names"
-            )
-            await first.receive_json(timeout=5)
-
-            with pytest.raises(aiohttp.WSServerHandshakeError) as error:
-                await session.ws_connect(
-                    f"{base}?role=caster&id=alice&instance=two&room=names"
-                )
-            assert error.value.status == 409
-
-            # The original commentator keeps drawing.
-            await first.send_str(
-                json.dumps(
-                    {
-                        "type": "state",
-                        "generation": 0,
-                        "width": 1920,
-                        "height": 1080,
-                        "strokes": [stroke([0, 0])],
-                    }
-                )
-            )
             await first.close()
 
     try:
@@ -661,12 +630,16 @@ def test_producer_can_remove_a_caster_immediately() -> None:
 
     async def scenario() -> None:
         async with aiohttp.ClientSession() as session:
-            caster = await session.ws_connect(f"{base}?role=caster&id=alice&room=remove-test")
+            caster = await session.ws_connect(
+                f"{base}?role=caster&person=person0009&id=alice&room=remove-test"
+            )
             await caster.receive_json(timeout=5)
             viewer = await session.ws_connect(f"{base}?role=viewer&room=remove-test")
             await viewer.receive(timeout=5)
 
-            control = await session.ws_connect(f"{base}?role=control&room=remove-test")
+            control = await session.ws_connect(
+                f"{base}?role=control&person=person0010&room=remove-test"
+            )
             await control.receive(timeout=5)
             await control.send_str(
                 json.dumps({"type": "control", "action": "remove", "caster": "alice"})
@@ -719,12 +692,12 @@ def test_room_messages_reach_peers_and_replay_on_join() -> None:
     async def scenario() -> None:
         async with aiohttp.ClientSession() as session:
             caster = await session.ws_connect(
-                f"{base}?role=caster&id=alice&room=chat-room"
+                f"{base}?role=control&person=person0011&as=caster&id=alice&room=chat-room"
             )
             await caster.receive_json(timeout=5)  # hello
 
             control = await session.ws_connect(
-                f"{base}?role=control&id=producer&room=chat-room"
+                f"{base}?role=control&person=person0012&id=producer&room=chat-room"
             )
             await _collect_frames(control, 0.4)  # hello, snapshot, history, presence
             await _collect_frames(caster, 0.2)
@@ -751,7 +724,7 @@ def test_room_messages_reach_peers_and_replay_on_join() -> None:
             assert caster_chat[0]["role"] == "producer"
 
             late = await session.ws_connect(
-                f"{base}?role=control&id=producer2&room=chat-room"
+                f"{base}?role=control&person=person0013&id=producer2&room=chat-room"
             )
             late_frames = await _collect_frames(late, 0.6)
             history = [
@@ -781,11 +754,13 @@ def test_direct_message_reaches_only_the_named_peer() -> None:
     async def scenario() -> None:
         async with aiohttp.ClientSession() as session:
             alice = await session.ws_connect(
-                f"{base}?role=caster&id=alice&room=dm-room"
+                f"{base}?role=control&person=person0014&as=caster&id=alice&room=dm-room"
             )
-            bob = await session.ws_connect(f"{base}?role=caster&id=bob&room=dm-room")
+            bob = await session.ws_connect(
+                f"{base}?role=control&person=person0015&as=caster&id=bob&room=dm-room"
+            )
             control = await session.ws_connect(
-                f"{base}?role=control&id=producer&room=dm-room"
+                f"{base}?role=control&person=person0016&id=producer&room=dm-room"
             )
             await _collect_frames(control, 0.4)
             await _collect_frames(alice, 0.3)
@@ -817,7 +792,7 @@ def test_direct_message_reaches_only_the_named_peer() -> None:
 
             # A direct note is not part of the replay history.
             late = await session.ws_connect(
-                f"{base}?role=control&id=producer2&room=dm-room"
+                f"{base}?role=control&person=person0017&id=producer2&room=dm-room"
             )
             late_frames = await _collect_frames(late, 0.5)
             history = [
@@ -837,39 +812,6 @@ def test_direct_message_reaches_only_the_named_peer() -> None:
         relay.stop()
 
 
-def test_caster_and_producer_may_share_a_display_name() -> None:
-    """The page's room link and the drawing publisher are the same person.
-
-    They connect separately, so a shared name must not look like an impostor
-    and lock the commentator out of drawing.
-    """
-    port = _free_port()
-    relay = RelayServer(port=port)
-    relay.start()
-    base = f"ws://127.0.0.1:{port}/ws"
-
-    async def scenario() -> None:
-        async with aiohttp.ClientSession() as session:
-            control = await session.ws_connect(
-                f"{base}?role=control&id=alice&instance=chat&room=named-room"
-            )
-            await control.receive_json(timeout=5)
-
-            caster = await session.ws_connect(
-                f"{base}?role=caster&id=alice&instance=draw&room=named-room"
-            )
-            hello = await caster.receive_json(timeout=5)
-            assert hello["caster"] == "alice"
-
-            await caster.close()
-            await control.close()
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        relay.stop()
-
-
 def test_blank_producer_names_are_numbered_not_refused() -> None:
     port = _free_port()
     relay = RelayServer(port=port)
@@ -878,9 +820,13 @@ def test_blank_producer_names_are_numbered_not_refused() -> None:
 
     async def scenario() -> None:
         async with aiohttp.ClientSession() as session:
-            first = await session.ws_connect(f"{base}?role=control&room=prod-names")
+            first = await session.ws_connect(
+                f"{base}?role=control&person=person0020&room=prod-names"
+            )
             first_hello = await first.receive_json(timeout=5)
-            second = await session.ws_connect(f"{base}?role=control&room=prod-names")
+            second = await session.ws_connect(
+                f"{base}?role=control&person=person0021&room=prod-names"
+            )
             second_hello = await second.receive_json(timeout=5)
 
             assert first_hello["producer"] == "producer"
