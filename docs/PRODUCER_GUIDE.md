@@ -93,7 +93,8 @@ wait for the next game.
 ## Three-lane view
 
 Three nodes watch the same match, each following one player, and you get one picture for your OBS. The
-nodes join through a **friend who plays in the match**. The tab leads you through it:
+nodes join through a **friend who plays in the match**. When you claim it, LCA opens this tab at the step
+that comes next. With last time's players still friends of the nodes, that is **Join the match**.
 
 1. **Players**: enter Riot IDs, one per line (`Name#TAG`), or press **Fill from game** when the match is
    open on your PC. One player is enough, but more is safer.

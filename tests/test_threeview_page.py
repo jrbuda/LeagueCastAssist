@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel
 from test_autostream import (  # noqa: F401
     CLAIM,
@@ -231,6 +232,29 @@ def test_a_wrong_name_locks_the_next_steps(page, portal) -> None:  # noqa: ANN00
     page.players.setPlainText("NoTag")
     assert "NoTag" in page.wrong.text() and not page.friends_box.isEnabled()
     assert not page.attach.isEnabled()
+
+
+# ── after claiming ──────────────────────────────────────────────────────────
+@pytest.mark.parametrize(("names", "accepted", "step"), [
+    ("", [], "players_box"),
+    (PYKE, ["node1", "node2"], "friends_box"),
+    (PYKE, NODES, "attach_box"),
+])  # fmt: skip
+def test_a_new_claim_leads_to_the_first_open_step(page, portal, names, accepted, step) -> None:  # noqa: ANN001
+    page.resize(500, 300)
+    portal.friends.update({node: [PYKE] for node in accepted})
+    page.players.setPlainText(names)
+    page._friends = {}
+    page.lead_to_next_step()
+    look(page)
+    QTest.qWait(100)
+    bar = page._scroll.verticalScrollBar()
+    assert bar.value() == min(getattr(page, step).y(), bar.maximum())
+    assert (bar.value() > 100) is (step != "players_box")
+    bar.setValue(0)
+    look(page)  # only once: the next look leaves the page where it is
+    QTest.qWait(100)
+    assert bar.value() == 0
 
 
 # ── the nodes ───────────────────────────────────────────────────────────────
