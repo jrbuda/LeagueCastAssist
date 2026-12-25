@@ -157,6 +157,7 @@ class ThreeViewPage(QWidget):
         self._state: dict[str, Any] | None = None  # None: not known now
         self._match = MatchState()  # what runs on this PC
         self._friends: dict[str, set[str] | None] = {}  # None: the node did not answer
+        self._missed: set[str] = set()  # nodes whose last answer is missing
         self._sent: dict[tuple[str, str], str] = {}  # (node, player) -> how the request went
         self._side = "blue"
         self._chosen: list[str | None] = [None] * NODES
@@ -410,6 +411,7 @@ class ThreeViewPage(QWidget):
         if server != self._server:
             self._server = server
             self._state, self._errors, self._sent, self._friends = None, {}, {}, {}
+            self._missed = set()
             if self.isVisible():
                 self.refresh()
                 self.refresh_friends()
@@ -439,6 +441,11 @@ class ThreeViewPage(QWidget):
             return friends
 
         def done(friends: dict[str, set[str] | None]) -> None:
+            missed = {node for node, names in friends.items() if names is None}
+            # One missed answer keeps the list before it: it would lock "Join the match".
+            for node in missed - self._missed:
+                friends[node] = self._friends.get(node) or None
+            self._missed = missed
             self._friends = friends
 
         self._call(FRIENDS, ask, done)

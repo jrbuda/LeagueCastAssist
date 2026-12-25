@@ -275,6 +275,21 @@ def test_attach_waits_for_a_friend_on_every_node(page, portal) -> None:  # noqa:
     assert not page.attach.isEnabled() and page.detach.isEnabled()
 
 
+def test_one_missed_answer_does_not_lock_the_join_button(page, portal) -> None:  # noqa: ANN001
+    portal.friends = {node: [PYKE] for node in NODES}
+    page.players.setPlainText(PYKE)
+    look(page)
+    portal.refuse("/nodes/node1/friends", 502, "upstream_failed", "no answer")
+    look(page)
+    assert page.cells[("node1", PYKE)].text() == "accepted" and page.attach.isEnabled()
+    look(page)  # twice in a row: it really does not answer
+    assert page.cells[("node1", PYKE)].text() == "starting, or League does not answer"
+    assert not page.attach.isEnabled()
+    del portal.answers["/nodes/node1/friends"]
+    look(page)
+    assert page.attach.isEnabled()
+
+
 def test_a_failed_node_is_tried_again_alone(page, portal) -> None:  # noqa: ANN001
     portal.fail = {"node2"}
     portal.friends = {node: [PYKE] for node in NODES}
