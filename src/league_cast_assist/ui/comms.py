@@ -85,6 +85,13 @@ DISPLAY_MODE_HELP = {
 ACCENTS = ("#5fa8ff", "#65d38d", "#f2d27a", "#ff8b8b", "#c69bff", "#5fd3d3")
 
 
+def _plain(text: str) -> QLabel:
+    """What somebody else typed. Qt would show markup, and load the files and shares it names."""
+    label = QLabel(text)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    return label
+
+
 def _accent(name: str) -> str:
     if not name:
         return ACCENTS[0]
@@ -294,13 +301,13 @@ class CommsPanel(QWidget):
 
         meta = QHBoxLayout()
         meta.setSpacing(6)
-        name = QLabel(sender)
+        name = _plain(sender)
         name.setObjectName("CommsSender")
         name.setStyleSheet(f"color: {_accent(sender)};")
         meta.addWidget(name)
         target = _message_target(message)
         if target:
-            target_label = QLabel(f"→ {target}")
+            target_label = _plain(f"→ {target}")
             target_label.setObjectName("CommsTargetMessage")
             meta.addWidget(target_label)
         meta.addStretch(1)
@@ -312,7 +319,7 @@ class CommsPanel(QWidget):
         meta_widget.setLayout(meta)
         card_layout.addWidget(meta_widget)
 
-        text = QLabel(str(message.get("text") or ""))
+        text = _plain(str(message.get("text") or ""))
         text.setObjectName("CommsText")
         text.setWordWrap(True)
         text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -633,11 +640,11 @@ class MessagePopup(QWidget):
 
             top = QHBoxLayout()
             top.setSpacing(6)
-            name = QLabel(sender)
+            name = _plain(sender)
             name.setObjectName("MessageSender")
             name.setStyleSheet(f"color: {_accent(sender)};")
             top.addWidget(name)
-            meta = QLabel("  ·  ".join(meta_parts))
+            meta = _plain("  ·  ".join(meta_parts))
             meta.setObjectName("MessageMeta")
             top.addWidget(meta, 1)
             top_widget = QWidget()
@@ -645,7 +652,7 @@ class MessagePopup(QWidget):
             top_widget.setStyleSheet("background: transparent;")
             self._rows.addWidget(top_widget)
 
-            text = QLabel(str(message.get("text") or ""))
+            text = _plain(str(message.get("text") or ""))
             text.setObjectName("MessageText")
             text.setWordWrap(True)
             text.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)

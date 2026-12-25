@@ -50,6 +50,10 @@ MAX_PRODUCERS = 8
 MAX_ROOMS = 64
 ROOM_IDLE_SECONDS = 3600.0
 MAX_CONNECTIONS_PER_IP = 12
+# A room code is what lets somebody in, so nobody may try many: this many different
+# codes and passwords from one address in ten minutes. Trying the same one again is free.
+MAX_ROOMS_TRIED_PER_IP = 10
+ROOMS_TRIED_SECONDS = 600.0
 MAX_MESSAGES_PER_SECOND = 120
 MAX_PASSWORD_LENGTH = 64
 

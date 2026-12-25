@@ -37,7 +37,11 @@ LOGGER = logging.getLogger(__name__)
 
 RECONNECT_SECONDS = 2.0
 SEND_INTERVAL_SECONDS = 0.03
+# The whole canvas is sent on each change. A full one is sent less often, so that it does
+# not take more than about this many bytes a second (before compression to about a quarter).
+SEND_BYTES_PER_SECOND = 1_000_000
 HELLO_TIMEOUT_SECONDS = 10.0
+REFUSED = "The room did not let you in: wrong password, or the producer removed you."
 
 
 def build_url(server_url: str, **params: str) -> str:
@@ -209,11 +213,13 @@ class StrokePublisher:
                 version = self._version
                 payload = None if self._waiting_for_clear else self._latest
 
+            pause = SEND_INTERVAL_SECONDS
             if payload is not None and version != last_version:
                 await socket.send_str(payload)
                 last_version = version
+                pause = max(pause, len(payload) / SEND_BYTES_PER_SECOND)
 
-            await asyncio.sleep(SEND_INTERVAL_SECONDS)
+            await asyncio.sleep(pause)
 
     async def _receiver(self, socket: aiohttp.ClientWebSocketResponse) -> None:
         async for message in socket:
@@ -247,7 +253,7 @@ class StrokePublisher:
             try:
                 timeout = aiohttp.ClientTimeout(total=None)
                 async with aiohttp.ClientSession(timeout=timeout) as session:
-                    async with session.ws_connect(self.url, heartbeat=20) as socket:
+                    async with session.ws_connect(self.url, heartbeat=20, compress=15) as socket:
                         hello = await socket.receive_json(timeout=HELLO_TIMEOUT_SECONDS)
 
                         if hello.get("type") != "hello":
@@ -296,7 +302,7 @@ class StrokePublisher:
             except aiohttp.WSServerHandshakeError as error:
                 self.connected = False
                 if error.status == 403:
-                    self.last_error = "The relay refused the room (wrong password?)"
+                    self.last_error = REFUSED
                 elif error.status == 409:
                     self.last_error = "That display name is already in this room"
                 else:
@@ -363,6 +369,8 @@ class ControlLink:
         )
         self.connected = False
         self.last_error = ""
+        # True once the room has refused us and no further attempt is made.
+        self.gave_up = False
         self.assigned_name = display_name.strip()
         self._on_snapshot = on_snapshot
         self._on_status = on_status
@@ -433,7 +441,7 @@ class ControlLink:
             try:
                 timeout = aiohttp.ClientTimeout(total=None)
                 async with aiohttp.ClientSession(timeout=timeout) as session:
-                    async with session.ws_connect(self.url, heartbeat=20) as socket:
+                    async with session.ws_connect(self.url, heartbeat=20, compress=15) as socket:
                         self._socket = socket
                         self.connected = True
                         self._status(True)
@@ -488,7 +496,7 @@ class ControlLink:
 
             except aiohttp.WSServerHandshakeError as error:
                 if error.status == 403:
-                    self.last_error = "The relay refused the room (wrong password?)"
+                    self.last_error = REFUSED
                 else:
                     self.last_error = f"Relay refused the connection ({error.status})"
 
@@ -496,6 +504,7 @@ class ControlLink:
                     LOGGER.error("telestrator control link: %s", self.last_error)
                     self._socket = None
                     self.connected = False
+                    self.gave_up = True
                     self._status(False)
                     return
                 LOGGER.debug("telestrator control link down: %s", error)
@@ -521,3 +530,4 @@ class ControlLink:
             LOGGER.exception("telestrator control link stopped")
         finally:
             self._loop.close()
+            self._loop = None

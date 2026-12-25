@@ -58,8 +58,9 @@ CONTROL_URL_HINT = (
 OVERLAY_URL_HINT = "Paste into an OBS Browser Source: 1920x1080, transparent, no CSS."
 HOSTED_RELAY_URL = "wss://lca.budaslounge.com/telestrator/ws"
 
-# Short, unambiguous words plus three digits: a code like "ember-412" can be said
-# out loud without spelling anything, unlike a random string.
+# A word to recognise the room by, and eight letters and digits that nobody can guess.
+# None of them look alike.
+CODE_LETTERS = "abcdefghjkmnpqrstuvwxyz23456789"
 ROOM_WORDS = (
     "amber",
     "basil",
@@ -222,7 +223,7 @@ class TelestratorPage(QWidget):
         if normalise_room(self._settings.telestrator.room_code):
             self._set_status("Not joined — press Join room.", STATUS_IDLE)
         else:
-            self._set_status("Enter the room code your host gave you.", STATUS_IDLE)
+            self._set_status("Casters: enter the code from your producer.", STATUS_IDLE)
 
     # ── construction ───────────────────────────────────────────────────────
     def _build(self) -> None:
@@ -290,7 +291,7 @@ class TelestratorPage(QWidget):
 
         layout.addWidget(
             _step(
-                "1. Type the room code your host gave you and press Join room.\n"
+                "1. Paste the room code your producer sent you and press Join room.\n"
                 "2. Press Start drawing, then click the window you want to draw on."
             )
         )
@@ -337,7 +338,23 @@ class TelestratorPage(QWidget):
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
 
-        layout.addWidget(_step("Share the room code (and password) with your commentators."))
+        layout.addWidget(
+            _step(
+                "1. Press Generate a code, then Join room.\n"
+                "2. Press Copy code and send it to your casters. Only give it to them: "
+                "whoever has it can draw on the stream.\n"
+                "3. Add the link below to OBS as a Browser Source."
+            )
+        )
+        code_row = QHBoxLayout()
+        self._new_code_button = QPushButton("Generate a code")
+        self._new_code_button.clicked.connect(self._new_room_code)
+        code_row.addWidget(self._new_code_button)
+        copy_code = QPushButton("Copy code")
+        copy_code.clicked.connect(lambda: self._copy(self._room_edit.text(), "Room code"))
+        code_row.addWidget(copy_code)
+        code_row.addStretch(1)
+        layout.addLayout(code_row)
         layout.addWidget(self._link_row("OBS overlay", "overlay", OVERLAY_URL_HINT))
 
         header = QHBoxLayout()
@@ -415,20 +432,6 @@ class TelestratorPage(QWidget):
 
     def _build_producer_advanced(self, layout: QVBoxLayout) -> None:
         body, content = self._collapsible(layout, "Advanced")
-
-        new_code_row = QHBoxLayout()
-        self._new_code_button = QPushButton("Generate a code")
-        self._new_code_button.setToolTip("A code that is easy to say out loud, like ember-412")
-        self._new_code_button.clicked.connect(self._new_room_code)
-        new_code_row.addWidget(self._new_code_button)
-
-        self._copy_code_button = QPushButton("Copy code")
-        self._copy_code_button.clicked.connect(
-            lambda: self._copy(self._room_edit.text(), "Room code")
-        )
-        new_code_row.addWidget(self._copy_code_button)
-        new_code_row.addStretch(1)
-        content.addLayout(new_code_row)
 
         content.addWidget(
             _muted(
@@ -518,8 +521,8 @@ class TelestratorPage(QWidget):
             QMessageBox.information(
                 self,
                 "Telestrator",
-                "Type the room code first. It is 3–32 characters: letters, digits, - or _. "
-                "Your host has it.",
+                "There is no room code yet. Casters get it from the producer. Producers "
+                "press Generate a code under “I'm producing”.",
             )
             self._room_edit.setFocus()
             return
@@ -625,7 +628,12 @@ class TelestratorPage(QWidget):
             self._set_status(f"Connected to {self._settings.telestrator.room_code}.", STATUS_OK)
         elif self._joined:
             self._sync_message_state()
-            self._set_status("Reconnecting…", STATUS_WARN)
+            if self._link is not None and self._link.gave_up:
+                detail = self._link.last_error
+                self._leave()
+                self._set_status(detail, STATUS_WARN)
+            else:
+                self._set_status("Reconnecting…", STATUS_WARN)
 
     def _apply_snapshot(self, snapshot: dict) -> None:
         layers = snapshot.get("layers") if isinstance(snapshot, dict) else None
@@ -817,7 +825,10 @@ class TelestratorPage(QWidget):
         layout = QHBoxLayout(row)
         layout.setContentsMargins(8, 4, 8, 4)
 
-        layout.addWidget(QLabel(f"<b>{name}</b>"))
+        label = QLabel(name)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setStyleSheet("font-weight: 700;")
+        layout.addWidget(label)
 
         state = "connected" if layer.get("connected") else "offline"
         strokes = len(layer.get("strokes") or [])
@@ -858,6 +869,10 @@ class TelestratorPage(QWidget):
 
     def _update_buttons(self) -> None:
         self._join_button.setEnabled(not self._joined)
+        # The link for OBS and new drawings would go to another room than this page.
+        for field in (self._room_edit, self._password_edit, self._new_code_button):
+            field.setEnabled(not self._joined)
+            field.setToolTip("Leave the room to change this." if self._joined else "")
         self._leave_button.setEnabled(self._joined)
         self._draw_button.setEnabled(True)
 
@@ -865,7 +880,7 @@ class TelestratorPage(QWidget):
     def _launch_overlay(self) -> None:
         if normalise_room(self._settings.telestrator.room_code) is None:
             QMessageBox.information(
-                self, "Telestrator", "Join a room first — ask your host for the code."
+                self, "Telestrator", "Join a room first. Your producer has the code."
             )
             return
         if self._overlay is not None:
@@ -940,6 +955,7 @@ class TelestratorPage(QWidget):
         )
         try:
             self._overlay.start()
+            self._overlay.closed.connect(self._on_overlay_closed)
         except RuntimeError as error:
             self._publisher.stop()
             self._publisher = None
@@ -952,6 +968,16 @@ class TelestratorPage(QWidget):
         self._stop_draw_button.setEnabled(True)
         self._set_status(f"Drawing on “{title}”.", STATUS_OK)
 
+    def _on_overlay_closed(self) -> None:
+        """The window under the drawing is gone, as after every game."""
+        if self._overlay is None:  # closed by Stop drawing
+            return
+        self._stop_drawing()
+        self._set_status(
+            "The window you drew on was closed. Press Start drawing to pick one again.",
+            STATUS_WARN,
+        )
+
     def _stop_drawing(self) -> None:
         # Stopping deliberately means the layer should go now, not after the
         # 90-second reconnect window -- otherwise producers end up staring at
@@ -961,8 +987,8 @@ class TelestratorPage(QWidget):
             self._publisher.stop()
             self._publisher = None
         if self._overlay is not None:
-            self._overlay.close()
-            self._overlay = None
+            overlay, self._overlay = self._overlay, None
+            overlay.close()
         if own_name:
             self._send("remove", caster=own_name)
         self._stop_draw_button.setEnabled(False)
@@ -983,7 +1009,13 @@ class TelestratorPage(QWidget):
             self._link.send(action, **properties)
 
     def _new_room_code(self) -> None:
-        code = f"{secrets.choice(ROOM_WORDS)}-{secrets.randbelow(1000):03d}"
+        # The code is what lets somebody draw on the broadcast, so it cannot be a guess.
+        code = "-".join(
+            [
+                secrets.choice(ROOM_WORDS),
+                *("".join(secrets.choice(CODE_LETTERS) for _ in range(4)) for _ in range(2)),
+            ]
+        )
         self._room_edit.setText(code)
         self._on_room_changed()
 
