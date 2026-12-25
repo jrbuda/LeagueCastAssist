@@ -101,9 +101,7 @@ class MatchPage(QWidget):
         root_layout.addWidget(main_splitter, stretch=1)
 
         # Under the match, so that nothing moves when it comes or goes.
-        self.room_bar = RoomMatchBar(
-            self._room_match, self._settings.telestrator.match_delay_seconds
-        )
+        self.room_bar = RoomMatchBar(self._room_match)
         root_layout.addWidget(self.room_bar)
 
     # ── state ──────────────────────────────────────────────────────────────

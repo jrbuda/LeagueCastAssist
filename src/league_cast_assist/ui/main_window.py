@@ -253,7 +253,6 @@ class MainWindow(QMainWindow):
                 "red": self._state.red_team.display_name,
             },
         )
-        self._match_page.room_bar.delay_changed.connect(self._remember_match_delay)
         self._match_page.room_bar.may_change_league = lambda: bool(self._settings.league_playback)
         for page, text in (
             (self._match_page, "Players, items and graphs of the match on this PC"),
@@ -490,10 +489,6 @@ class MainWindow(QMainWindow):
         self._worker.finished.connect(self._on_worker_finished)
         self._thread.finished.connect(self._on_thread_finished)
         self._thread.start()
-
-    def _remember_match_delay(self, seconds: int) -> None:
-        self._settings.telestrator.match_delay_seconds = seconds
-        save_settings(self._settings)
 
     def _restart_worker(self) -> None:
         if self._worker is not None and self._thread is not None and self._thread.isRunning():

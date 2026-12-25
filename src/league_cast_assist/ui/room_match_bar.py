@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import QTimer, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSpinBox, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
 from league_cast_assist.data.playback_sync import PlaybackSync, SyncError
 from league_cast_assist.data.room_match import RoomMatch
@@ -17,18 +17,15 @@ from league_cast_assist.models import MatchState
 
 LOGGER = logging.getLogger(__name__)
 
-MAX_DELAY = 120
 RESULT_MS = 15_000
 
 
 class RoomMatchBar(QWidget):
-    delay_changed = Signal(int)
     _synced = Signal(str)  # from the thread that does it
 
     def __init__(
         self,
         room: RoomMatch,
-        delay: int = 0,
         make_sync: Callable[..., Any] = PlaybackSync,
         parent: QWidget | None = None,
     ) -> None:
@@ -48,24 +45,11 @@ class RoomMatchBar(QWidget):
         self.text.setWordWrap(True)
         row.addWidget(self.text, 1)
 
-        self.delay_label = QLabel("Show it")
-        self.delay = QSpinBox()
-        self.delay.setRange(0, MAX_DELAY)
-        self.delay.setSuffix(" s later")
-        self.delay.setValue(delay)
-        self.delay.setToolTip(
-            "If a kill shows here before you see it on your stream, make this larger."
-        )
-        self.delay.valueChanged.connect(self._delay_changed)
-        row.addWidget(self.delay_label)
-        row.addWidget(self.delay)
-
         self.sync = QPushButton("Sync clock with producer")
         self.sync.clicked.connect(self._sync_clicked)
         row.addWidget(self.sync)
 
         self._synced.connect(self._show_result)
-        self._room.delay = float(delay)
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self.refresh)
@@ -88,8 +72,6 @@ class RoomMatchBar(QWidget):
             if can_sync
             else "For when you spectate the match yourself: open it in League first"
         )
-        self.delay_label.setVisible(not own_game)
-        self.delay.setVisible(not own_game)
         if self._result:
             self.text.setText(self._result)
         elif shared is not None:
@@ -103,17 +85,7 @@ class RoomMatchBar(QWidget):
         paused = " (paused)" if self._room.paused else ""
         if own_game:
             return f"This is your own game. The producer's is at {clock}{paused}."
-        if not self._room.delay:
-            return f"Match from {sender}, at {clock}{paused}. You do not need to spectate."
-        shown = self._room.clock_shown()
-        theirs = f"{sender} is at {clock}{paused}."
-        if shown is None:
-            return f"The match shows here in a moment. {theirs}"
-        return f"Showing {format_clock(shown)}. {theirs} You do not need to spectate."
-
-    def _delay_changed(self, seconds: int) -> None:
-        self._room.delay = float(seconds)
-        self.delay_changed.emit(seconds)
+        return f"Match from {sender}, at {clock}{paused}. You do not need to spectate."
 
     # ── sync ───────────────────────────────────────────────────────────────
     def _sync_clicked(self) -> None:

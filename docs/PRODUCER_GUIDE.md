@@ -53,7 +53,6 @@ Casters can follow the match in LCA without spectating it.
    to your casters. **Share the match with this room** is already ticked.
 2. **You:** spectate the match as always. The line next to the tick says when casters see it.
 3. **Casters:** type the code in **Telestrator** and press **Join room**. The match fills their **Match** tab.
-   If a kill shows there before they see it on your stream, they raise **Show it … s later** at the bottom.
 
 **A caster who spectates too** sees their own game. **Sync clock with producer**, at the bottom of the Match
 tab, moves their game to the moment yours shows. It needs a League setting
