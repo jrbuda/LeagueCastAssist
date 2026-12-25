@@ -746,8 +746,11 @@ class ThreeViewPage(QWidget):
             friends, name = self._friends.get(node), player.casefold()
             if friends is not None and name in friends:
                 text = "accepted"
-            elif node in self._friends and friends is None:
-                text = self._sent.get((node, name)) or "starting, or League does not answer"
+            elif friends is None:
+                asked = node in self._friends
+                text = self._sent.get((node, name)) or (
+                    "starting, or League does not answer" if asked else "checking"
+                )
             else:
                 text = self._sent.get((node, name)) or "not a friend"
             cell.setText(text)

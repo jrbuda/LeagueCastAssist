@@ -40,7 +40,7 @@ that the claim ends, LCA says why, and you claim again.
 ### The machines start and stop by themselves
 
 The nodes and the stream server are off when nobody needs them. Your claim starts them, which takes a few
-minutes, so **claim early**. LCA shows *Starting up* until they are ready.
+minutes, so **claim early**. A yellow bar at the bottom says *Starting up* until they are ready.
 
 After an hour without a game or a stream, LCA asks whether you still use the nodes. Without an answer
 within five minutes only the nodes are released; the rest of your claim stays.
@@ -71,6 +71,9 @@ also type the delay by hand and press **Set delay**. A new game clears the clock
 Claim the Overlay and leave LCA running on the PC that has the game open. It sends the game by itself. The
 tab should say that the overlay server is **Receiving**.
 
+If the game does not say who plays which role, the overlay keeps the order in which the game lists the
+players, and the tab says so.
+
 ## AutoStream
 
 One node joins a match by tournament code, watches it with the automatic camera, and streams it. You
@@ -89,6 +92,9 @@ scene you press stays until you press **Auto**.
 
 If a series ends early, such as 2–0 in a best of three, press **Stop autostream**. It would otherwise
 wait for the next game.
+
+If the game on the node closes in the middle of a match, the stream shows the scene **Technical** while the
+node tries to get back in. After ten minutes without success the stream ends.
 
 ## Three-lane view
 

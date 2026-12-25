@@ -123,6 +123,8 @@ class LeagueStreamClient:
 
 
 def _unexpected(status: int) -> HubError:
+    if status in (502, 503, 504):  # Cloudflare puts its own page over the server's explanation
+        return HubError(status, UNREACHABLE, "The stream server is off or still starting.")
     return HubError(
         status, BAD_RESPONSE, f"LeagueStream gave an unexpected answer (HTTP {status})."
     )
