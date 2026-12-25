@@ -1,0 +1,3 @@
+# The hub's daily backup. Goes into the crontab of the user "bots" (crontab -e); needs no root.
+# What it did, or why it failed: journalctl -t lca-hub-backup
+23 4 * * * cd /home/bots/LeagueCastAssistServer/hub && .venv/bin/python manage.py backup 2>&1 | logger -t lca-hub-backup

@@ -25,6 +25,7 @@ FastAPI and SQLite, one process, `127.0.0.1:38060`, public at `https://lca.budas
 3. Install `deploy/lca-hub.service`.
 4. Add `deploy/apache-hub.conf` to the web server's site, **before** its catch-all `ProxyPass /`.
 5. Create the first signing key (below), then start the service.
+6. Add the line of `deploy/lca-hub-backup.cron` to the crontab of `bots`.
 
 **Only Cloudflare may reach the web server.** The hub limits sign-in attempts by the address Cloudflare
 reports (`CF-Connecting-IP`). Whoever reaches the web server directly could make that address up. Limit
@@ -65,6 +66,7 @@ set -a; . /etc/lca-hub.env; set +a
 | `service-disable <service>` | refuses that credential from now on |
 | `key-create`, `key-activate <key>`, `key-retire <key>` | signing keys, see below |
 | `import-voicebots-permissions <file> --guild <id>` | the one-time copy of the old VoiceBots permissions |
+| `backup [<folder>] [--keep <days>]` | copies the database, see below |
 
 Tiers, grants and testers are easier to change in LCA, on the Admin tab.
 
@@ -72,7 +74,7 @@ Tiers, grants and testers are easier to change in LCA, on the Admin tab.
 
 Every service checks tokens with the hub's public keys, so a change needs an overlap:
 
-1. `key-create` publishes a new key. Wait at least 24 hours; `key-activate` refuses to go sooner.
+1. `key-create` prints the name of a new key and publishes it. Wait at least 24 hours; `key-activate` refuses to go sooner.
 2. `key-activate <key>` signs with it from now on.
 3. `key-retire <old key>` stops publishing the old one after another 24 hours.
 
@@ -83,14 +85,24 @@ Every service checks tokens with the hub's public keys, so a change needs an ove
 
 ## Backup
 
-There is no automatic backup yet. Copy the database while the hub runs with SQLite's own copy, never with
-`cp`:
+Every night at 04:23 cron runs `manage.py backup` as `bots`. It copies the database while the hub runs,
+checks the copy and keeps the newest 14 in `/var/lib/lca-hub/backups`, one per day. Never copy the database
+with `cp`: the latest changes are in a second file. `journalctl -t lca-hub-backup` shows what it did.
+
+The copies are on the same disk. They help after a mistake or a damaged file, not after a broken disk.
+
+To go back to a copy (needs `sudo`):
 
 ```bash
-.venv/bin/python -c "import os,sqlite3; a=sqlite3.connect('/var/lib/lca-hub/hub.db'); b=sqlite3.connect(os.path.expanduser('~/hub-backup.db')); a.backup(b); b.close()"
+sudo systemctl stop lca-hub
+cd /var/lib/lca-hub
+sudo -u bots mv hub.db hub-broken.db
+sudo -u bots rm -f hub.db-wal hub.db-shm
+sudo -u bots cp backups/hub-<date>.db hub.db
+sudo systemctl start lca-hub
 ```
 
-Without the signing keys everybody only has to sign in again. Treat a copy of them like a password.
+The signing keys are not in the backup. Without the signing keys everybody only has to sign in again. Treat a copy of them like a password.
 
 ## Tests
 
