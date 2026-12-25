@@ -1514,7 +1514,7 @@ class TelestratorOverlay(QWidget):
             self._undo_stack.clear()
             self._active_stroke = None
             self._last_erase_at = None
-            self.update()
+            self._invalidate_strokes()
             self._publisher.clear_completed(generation)
 
         width = self.width()
@@ -1532,10 +1532,13 @@ class TelestratorOverlay(QWidget):
         elif error:
             # e.g. "too many strokes": the capture no longer matches this canvas.
             self._toolbar.set_status(error, error=True)
-        elif getattr(self._publisher, "assigned_name", ""):
-            self._toolbar.set_status(f"You are {self._publisher.assigned_name}")
         elif not self._publisher.connected:
-            self._toolbar.set_status("Connecting…")
+            if getattr(self._publisher, "assigned_name", ""):
+                self._toolbar.set_status("Connection lost, trying again…", error=True)
+            else:
+                self._toolbar.set_status("Connecting…")
+        else:
+            self._toolbar.set_status(f"You are {self._publisher.assigned_name}")
 
     # ── toolbar styling ────────────────────────────────────────────────────
     def _refresh_button_styles(self) -> None:

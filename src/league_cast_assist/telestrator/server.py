@@ -15,7 +15,8 @@ server in-process, not as a product feature.
 A room is just a code two people type. Whoever hosts picks it, the cast types
 the same one, and the relay puts them in the same room -- there is no account,
 no lobby and no server-side code registry to keep in sync. That makes the code
-the only credential, so rooms are bounded (count, peers, message rate) and
+the only credential, so rooms are bounded (count, peers, message rate), an
+address may only try a few codes (``_Guesses``), and
 cross-origin WebSocket handshakes are refused: a web page on another site must
 not be able to drive the relay on somebody else's behalf.
 """
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ipaddress
 import json
 import logging
 import os
@@ -41,8 +43,10 @@ from league_cast_assist.telestrator.protocol import (
     MAX_CONNECTIONS_PER_IP,
     MAX_MESSAGE_BYTES,
     MAX_MESSAGES_PER_SECOND,
+    MAX_ROOMS_TRIED_PER_IP,
     MAX_STROKES,
     ROLES,
+    ROOMS_TRIED_SECONDS,
     normalise_room,
     parse_state,
     valid_name,
@@ -82,11 +86,52 @@ class _RateLimiter:
         return self._count <= self.limit
 
 
+class _Guesses:
+    """How many different codes and passwords an address has tried lately."""
+
+    def __init__(
+        self, limit: int = MAX_ROOMS_TRIED_PER_IP, seconds: float = ROOMS_TRIED_SECONDS
+    ) -> None:
+        self.limit = limit
+        self.seconds = seconds
+        self._tried: dict[str, dict[str, float]] = {}
+
+    def allow(self, address: str, attempt: str, now: float | None = None) -> bool:
+        current = time.monotonic() if now is None else now
+        tried = {
+            key: at
+            for key, at in self._tried.get(address, {}).items()
+            if current - at < self.seconds
+        }
+        self._tried[address] = tried
+        if attempt not in tried and len(tried) >= self.limit:
+            return False
+        tried[attempt] = current
+        return True
+
+    def forget_old(self, now: float | None = None) -> None:
+        current = time.monotonic() if now is None else now
+        self._tried = {
+            address: tried
+            for address, tried in self._tried.items()
+            if any(current - at < self.seconds for at in tried.values())
+        }
+
+
 def _client_ip(request: web.Request) -> str:
+    """Whom to count: the address Apache saw, which it adds at the end.
+
+    What stands before it came from the caller. One household has a whole IPv6 /64.
+    """
     forwarded = request.headers.get("X-Forwarded-For", "")
-    if forwarded:
-        return forwarded.split(",", 1)[0].strip()
-    return request.remote or "unknown"
+    address = forwarded.rsplit(",", 1)[-1].strip() if forwarded else request.remote or "unknown"
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if parsed.version == 6 and parsed.ipv4_mapped is None:
+        return str(ipaddress.ip_network((parsed, 64), strict=False))
+    return address
 
 
 def _origin_allowed(request: web.Request) -> bool:
@@ -115,6 +160,7 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
     pages = pages_dir or PAGES_DIR
     registry = RoomRegistry()
     connections_per_ip: dict[str, int] = {}
+    guesses = _Guesses()
 
     async def health(_request: web.Request) -> web.Response:
         # Deliberately aggregate only: room codes and display names are the
@@ -160,6 +206,22 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
         if connections_per_ip.get(ip, 0) >= MAX_CONNECTIONS_PER_IP:
             raise web.HTTPTooManyRequests(text="Too many connections from this address")
 
+        instance = request.query.get("instance", "")
+        if len(instance) > 64:
+            raise web.HTTPBadRequest(text="Invalid instance id")
+
+        name = request.query.get("id", "").strip()
+        if role != "viewer" and name and not valid_name(name):
+            raise web.HTTPBadRequest(
+                text="Display name must be 1-32 characters: letters, digits, - or _"
+            )
+
+        # Last, because it opens the room when nobody is there yet.
+        if not guesses.allow(ip, f"{code}\n{password}"):
+            raise web.HTTPTooManyRequests(
+                text="Too many different room codes from this address; wait ten minutes"
+            )
+
         room = registry.get(code, password)
         if room is None:
             raise web.HTTPServiceUnavailable(text="Too many open rooms; try again shortly")
@@ -167,19 +229,12 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
         if not room.password_matches(password):
             raise web.HTTPForbidden(text="This room needs its password")
 
-        instance = request.query.get("instance", "")
-        if len(instance) > 64:
-            raise web.HTTPBadRequest(text="Invalid instance id")
+        if instance and instance in room.removed:
+            raise web.HTTPForbidden(text="The producer removed you from this room")
 
-        name = ""
         if role == "caster":
             # An empty display name is normal: the relay hands out caster1,
             # caster2, ... so nobody has to pick one before drawing.
-            name = request.query.get("id", "").strip()
-            if name and not valid_name(name):
-                raise web.HTTPBadRequest(
-                    text="Display name must be 1-32 characters: letters, digits, - or _"
-                )
             if not name:
                 name = room.next_caster_name()
             if room.name_taken_by_other(name, instance):
@@ -187,11 +242,7 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
             if not room.can_add_caster(name):
                 raise web.HTTPForbidden(text="Room is full")
         elif role == "control":
-            requested = request.query.get("id", "").strip()
-            if requested and not valid_name(requested):
-                raise web.HTTPBadRequest(
-                    text="Display name must be 1-32 characters: letters, digits, - or _"
-                )
+            requested, name = name, ""
             if not room.can_add_producer() and requested not in room.producers:
                 raise web.HTTPForbidden(text="Too many producers in this room")
             if requested:
@@ -352,9 +403,11 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
                     for room in registry.rooms_list():
                         if room.expire_layers():
                             await room.broadcast()
+                        await room.tell_producers()
 
                 if tick % EVICT_TICKS == 0:
                     registry.evict_idle()
+                    guesses.forget_old()
 
         except asyncio.CancelledError:
             pass
@@ -485,7 +538,14 @@ def main(argv: list[str] | None = None) -> int:
     LOGGER.info("open multi-room relay: any 3-32 character room code is accepted")
 
     app = create_app(Path(args.pages) if args.pages else None)
-    web.run_app(app, host=args.host, port=args.port, print=lambda message: LOGGER.info(message))
+    # No access log: the addresses it would write hold room codes and passwords.
+    web.run_app(
+        app,
+        host=args.host,
+        port=args.port,
+        print=lambda message: LOGGER.info(message),
+        access_log=None,
+    )
     return 0
 
 

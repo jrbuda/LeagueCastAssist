@@ -65,6 +65,8 @@ folder, so an HTML change only needs the restart, not a new deploy path.
 
 There is no server-side room list and no key to provision: a room code *is* the room, and an optional
 per-room password is set by whoever opens it first. Treat the pair like a meeting ID and passcode.
+"Generate a code" in LCA makes one that cannot be guessed (`ember-k7fq-x9tm`); a short one typed by hand can.
+A caster whom the producer removes is refused until they press Start drawing again.
 `/health` reports counts only -- never codes, passwords or display names -- so nothing on the server
 advertises a room to be scanned. The blast radius of a guessed code is bounded by design:
 
@@ -74,6 +76,7 @@ advertises a room to be scanned. The blast radius of a guessed code is bounded b
 | Commentators per room | 16 |
 | Viewers per room | 64 |
 | Connections per IP | 12 |
+| Different codes and passwords tried per IP (an IPv6 /64 counts as one) | 10 in 10 minutes; the same one again is free |
 | Messages per connection | 120/s, then the socket is closed (4008) |
 | Room code | 3–32 chars; capitalisation folded, nothing else rewritten |
 | Room password | optional, ≤64 chars, stored as a sha256 digest in memory only |

@@ -19,6 +19,7 @@ needs no locks. Two behaviours matter for production:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -43,6 +44,10 @@ from league_cast_assist.telestrator.protocol import (
 LOGGER = logging.getLogger(__name__)
 
 DEFAULT_LINGER_SECONDS = 90.0
+# A viewer that takes this long to accept one picture is as good as gone.
+VIEWER_SEND_SECONDS = 10.0
+# How long the room waits for its viewers before it goes on without the slow ones.
+VIEWER_PATIENCE_SECONDS = 0.02
 
 
 class TelestratorHub:
@@ -64,6 +69,12 @@ class TelestratorHub:
         self.producers: dict[str, Any] = {}
         self.producer_instances: dict[str, str] = {}
         self.listeners: set[Any] = set()
+        # Viewers still busy with the last picture, and which of those missed a newer one.
+        self._sending: dict[Any, asyncio.Task[None]] = {}
+        self._behind: set[Any] = set()
+        # App instances a producer removed: their overlay would only reconnect.
+        self.removed: set[str] = set()
+        self._told_producers: list[tuple[Any, ...]] = []
         self.max_layers = max_layers
         self.max_producers = MAX_PRODUCERS
         self.max_listeners = max_listeners
@@ -208,16 +219,51 @@ class TelestratorHub:
             return
 
         message = self.payload()
-        dropped = []
-
+        started = []
         for socket in list(self.listeners):
-            try:
-                await socket.send_str(message)
-            except Exception:  # noqa: BLE001 - a dead viewer must not break the room
-                dropped.append(socket)
+            if socket in self._sending:
+                self._behind.add(socket)
+                continue
+            task = asyncio.create_task(self._send_picture(socket, message))
+            self._sending[socket] = task
+            started.append(task)
+        if started:
+            # One viewer on a bad connection must not hold up the others, or other rooms.
+            await asyncio.wait(started, timeout=VIEWER_PATIENCE_SECONDS)
 
-        for socket in dropped:
+    async def _send_picture(self, socket: Any, message: str) -> None:
+        """Send one viewer the picture, and after that the newest one it missed."""
+        try:
+            while True:
+                await asyncio.wait_for(socket.send_str(message), VIEWER_SEND_SECONDS)
+                if socket not in self._behind:
+                    return
+                self._behind.discard(socket)
+                message = self.payload()
+        except Exception:  # noqa: BLE001 - a dead viewer must not break the room
             self.listeners.discard(socket)
+            transport = getattr(socket, "_req", None) and socket._req.transport
+            if transport is not None:
+                transport.abort()  # a polite close would wait for the same connection
+        finally:
+            self._behind.discard(socket)
+            self._sending.pop(socket, None)
+
+    async def tell_producers(self) -> None:
+        """Send producers the layers when their list of commentators would change."""
+        summary = [
+            (name, layer["visible"], name in self.casters, len(layer["strokes"]))
+            for name, layer in self.layers.items()
+        ]
+        if summary == self._told_producers:
+            return
+        self._told_producers = summary
+        message = self.payload()
+        for socket in list(self.producers.values()):
+            try:
+                await asyncio.wait_for(socket.send_str(message), 1.0)
+            except Exception:  # noqa: BLE001 - a dead peer cleans up on its own
+                LOGGER.debug("room %s: could not deliver layers", self.code, exc_info=True)
 
     async def broadcast_presence(self) -> None:
         """Tell drawing/producing peers who else is in the room.
@@ -290,12 +336,21 @@ class TelestratorHub:
             if not isinstance(name, str):
                 return "remove needs a caster"
             self.layers.pop(name, None)
-            self.casters.pop(name, None)
+            socket = self.casters.pop(name, None)
+            instance = self.instances.pop(name, "")
+            if socket is not None and not socket.closed:
+                self.removed.add(instance)
+                # Not awaited: the other side may never answer.
+                asyncio.create_task(
+                    socket.close(code=4003, message=b"Removed by the producer")
+                )
+                await self.broadcast_presence()
 
         else:
             return f"unknown action: {action}"
 
         await self.broadcast()
+        await self.tell_producers()
         return None
 
     async def handle_chat(
