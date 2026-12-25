@@ -59,7 +59,10 @@ CONTROL_URL_HINT = (
     "Hide or clear a commentator from any browser. It cannot draw; it does not "
     "feed OBS. Only useful when a second person is helping produce."
 )
-OVERLAY_URL_HINT = "Paste into an OBS Browser Source: 1920x1080, transparent, no CSS."
+OVERLAY_URL_HINT = (
+    "Paste into an OBS Browser Source with the same width and height as your OBS canvas "
+    "(1920x1080 for most), and let it cover the whole canvas. Otherwise drawings are off."
+)
 HOSTED_RELAY_URL = "wss://lca.budaslounge.com/telestrator/ws"
 
 # A word to recognise the room by, and eight letters and digits that nobody can guess.
@@ -138,9 +141,10 @@ class _WindowPickerDialog(QDialog):
         layout.setSpacing(8)
 
         layout.addWidget(
-            QLabel(
-                "Pick the window your viewers are watching — the League client, or "
-                "your Discord stream popout."
+            _step(
+                "Pick the window that shows your producer's picture, usually the Discord "
+                "stream popout. On your own League game, drawings only match while your "
+                "camera shows the same as your producer's."
             )
         )
 
