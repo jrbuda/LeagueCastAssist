@@ -103,20 +103,20 @@ def build_router(
         request.state.user_id = user_id
         return user_id
 
-    def accesses(user_id: str) -> AccessList | None:
+    def accesses(user_id: str, *, signed_in: bool) -> AccessList | None:
         """What the user may use, by the same gate and cache as sign-in."""
         try:
-            return gate.accesses(user_id)
+            return gate.accesses(user_id, signed_in=signed_in)
         except GateRefused:
             return None
         except DiscordError as exc:
             log.warning("gate lookup failed: %s", exc)
             raise HubError(502, "upstream_failed", "Discord did not answer the hub.") from None
 
-    def claimer(request: Request, user_id: str, server: str) -> Actor:
+    def claimer(request: Request, user_id: str, server: str, *, holding: bool = False) -> Actor:
         """The user acting on ``server``, with what they may do there right now."""
         request.state.server = server
-        found = accesses(user_id)
+        found = accesses(user_id, signed_in=holding)
         request.state.user_name = gate.name_of(user_id)
         if found is not None and server in found.unknown:
             raise HubError(502, "upstream_failed", "Discord did not answer the hub.")
@@ -145,7 +145,7 @@ def build_router(
     def user(discord_id: str, _user_id: OnBehalfOf) -> dict[str, Any]:
         if not DISCORD_ID_RE.fullmatch(discord_id):
             raise HubError(400, "invalid_request", "Field 'discord_id' must be a Discord user id.")
-        found = accesses(discord_id)
+        found = accesses(discord_id, signed_in=True)
         home = None if found is None else found.on(settings.discord_guild_id)
         return {
             "id": discord_id,
@@ -184,8 +184,13 @@ def build_router(
 
     @router.post("/claims/{claim_id}/renew")
     def renew(claim_id: str, request: Request, user_id: OnBehalfOf) -> JSONResponse:
-        actor = claimer(request, user_id, store.server_of(claim_id))
+        actor = claimer(request, user_id, store.server_of(claim_id), holding=True)
         return answer(store.renew(actor, claim_id), 200)
+
+    @router.post("/claims/{claim_id}/still-here")
+    def still_here(claim_id: str, request: Request, user_id: OnBehalfOf) -> JSONResponse:
+        actor = claimer(request, user_id, store.server_of(claim_id), holding=True)
+        return answer(store.answer(actor, claim_id), 200)
 
     @router.patch("/claims/{claim_id}")
     def change(

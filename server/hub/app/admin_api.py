@@ -16,6 +16,7 @@ from .config import Settings
 from .directory import Directory
 from .discord_api import DiscordError
 from .errors import HubError
+from .gate import Gate
 from .grants import GrantStore, describe, in_order
 from .permissions import GRANTABLE_SCOPES, TIERS
 from .tiers import TierStore
@@ -40,6 +41,7 @@ def build_router(
     tiers: TierStore,
     grants: GrantStore,
     claims: ClaimStore,
+    gate: Gate,
     tokens: TokenService,
     directory: Directory,
     audit_log: AuditLog,
@@ -48,6 +50,15 @@ def build_router(
         token = tokens.verify(bearer(request))
         if "hub:admin" not in token.get("scopes", []):
             raise HubError(403, "not_permitted", "This needs the hub:admin scope.")
+        if request.method != "GET":
+            # The token may be ten minutes old. Somebody who lost the role must not use
+            # that time to give it back to themselves.
+            try:
+                still = gate.is_admin(str(token["sub"]))
+            except DiscordError:
+                raise HubError(502, "upstream_failed", "Discord did not answer the hub.") from None
+            if not still:
+                raise HubError(403, "not_permitted", "You are no longer an admin.")
         return token
 
     Admin = Annotated[dict, Depends(admin)]
