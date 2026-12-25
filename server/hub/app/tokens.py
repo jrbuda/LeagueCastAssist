@@ -1,7 +1,8 @@
 """Access tokens, refresh tokens and verification (contract §3).
 
 Refresh tokens are opaque and stored as SHA-256 only. Every use rotates them;
-presenting a rotated one revokes the whole family (reuse detection).
+presenting a rotated one revokes the whole family (reuse detection), except right
+after the rotation: then the answer was most likely lost on the way.
 """
 
 from __future__ import annotations
@@ -23,7 +24,11 @@ from .keys import KeyStore
 ACCESS_TTL = 10 * 60
 CLAIM_TOKEN_TTL = 60
 REFRESH_TTL = 14 * 24 * 60 * 60
+# This long after its rotation a token works again, if nobody has used the new one.
+REFRESH_GRACE = 60
 SKEW = 30
+# "Rotated" at this time: replaced before anybody used it. Using it now is reuse.
+SUPERSEDED = 0
 AUDIENCES = ["hub", "voicebots", "overlay", "leaguestream", "media"]
 REFRESH_PREFIX = "rt_"
 
@@ -106,6 +111,7 @@ class TokenService:
         return self.keys.sign(claims), exp
 
     def refresh_token(self, user_id: str, name: str, family_id: str | None = None):
+        """Make and store a refresh token."""
         now = int(self.clock())
         token = REFRESH_PREFIX + random_token(32)
         exp = now + REFRESH_TTL
@@ -127,10 +133,16 @@ class TokenService:
         *,
         server: str | None = None,
         servers: list[dict[str, str]] | None = None,
+        replaces: str | None = None,
     ) -> dict[str, Any]:
+        """A new token pair. ``replaces`` is the refresh token that it was asked with."""
         server = self.settings.discord_guild_id if server is None else server
+        # Signed first: if that fails, the client still has a usable refresh token.
         access, access_exp = self.access_token(user_id, name, tier, scopes, server)
-        refresh, refresh_exp = self.refresh_token(user_id, name, family_id)
+        if replaces is None:
+            refresh, refresh_exp = self.refresh_token(user_id, name, family_id)
+        else:
+            refresh, refresh_exp = self._rotate(replaces)
         return {
             "access_token": access,
             "access_expires_at": access_exp,
@@ -190,7 +202,7 @@ class TokenService:
         return None if row is None else RefreshRow(**dict(row))
 
     def check_refresh(self, token: str) -> RefreshRow:
-        """Return the row of a usable refresh token, without rotating it.
+        """Return the row of a usable refresh token, without rotating it (contract §3.4).
 
         Raises ``RefreshReused`` (family already revoked) for a rotated token and
         ``HubError 401 token_invalid`` for an unknown, revoked or expired one.
@@ -200,28 +212,53 @@ class TokenService:
             row = self.find_refresh(token)
             if row is None or row.revoked_at is not None:
                 raise HubError(401, "token_invalid", "The refresh token is not valid.")
-            if row.rotated_at is not None:
+            if row.rotated_at is not None and not self._answer_was_lost(row, now):
                 self.revoke_family(row.family_id)
                 raise RefreshReused(row)
             if now >= row.expires_at:
                 raise HubError(401, "token_invalid", "The refresh token has expired.")
         return row
 
-    def rotate_refresh(self, row: RefreshRow) -> None:
-        """Mark ``row`` used. Losing a race to another use counts as reuse.
+    _LATER = "family_id = ? AND rowid > (SELECT rowid FROM refresh_tokens WHERE token_hash = ?)"
 
-        Call only after every other check passed, so a refusal (gate, Discord down)
-        leaves the token usable for the client's retry.
+    def _answer_was_lost(self, row: RefreshRow, now: int) -> bool:
+        """Whether a rotated token may be used again: just now, and its successor unused."""
+        if row.rotated_at == SUPERSEDED or now - row.rotated_at > REFRESH_GRACE:
+            return False
+        used = self.db.conn.execute(
+            f"SELECT 1 FROM refresh_tokens WHERE {self._LATER} AND rotated_at > ? LIMIT 1",
+            (row.family_id, row.token_hash, SUPERSEDED),
+        ).fetchone()
+        return used is None
+
+    def _rotate(self, token: str) -> tuple[str, int]:
+        """Put a new refresh token in the place of ``token``.
+
+        Checked again here, under the lock: a sign-out may have come in between. Call
+        only after every other check passed, so a refusal (gate, Discord down) leaves
+        the token usable for the client's retry.
         """
         with self.db.lock:
-            cur = self.db.conn.execute(
-                "UPDATE refresh_tokens SET rotated_at = ? "
-                "WHERE token_hash = ? AND rotated_at IS NULL AND revoked_at IS NULL",
-                (int(self.clock()), row.token_hash),
-            )
-            if cur.rowcount != 1:
-                self.revoke_family(row.family_id)
-                raise RefreshReused(row)
+            row = self.check_refresh(token)
+            conn = self.db.conn
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "UPDATE refresh_tokens SET rotated_at = COALESCE(rotated_at, ?) "
+                    "WHERE token_hash = ?",
+                    (int(self.clock()), row.token_hash),
+                )
+                conn.execute(
+                    f"UPDATE refresh_tokens SET rotated_at = ? WHERE {self._LATER} "
+                    "AND rotated_at IS NULL",
+                    (SUPERSEDED, row.family_id, row.token_hash),
+                )
+                new = self.refresh_token(row.user_id, row.user_name, row.family_id)
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        return new
 
     def revoke_family(self, family_id: str) -> None:
         with self.db.lock:

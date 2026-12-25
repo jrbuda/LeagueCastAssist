@@ -24,7 +24,8 @@ FastAPI and SQLite, one process, `127.0.0.1:38060`, public at `https://lca.budas
 2. Create the settings file from `deploy/hub.env.example`, and the data and log folders, owned by `bots`.
 3. Install `deploy/lca-hub.service`.
 4. Add `deploy/apache-hub.conf` to the web server's site, **before** its catch-all `ProxyPass /`.
-5. Create the first signing key (below), then start the service.
+5. Start the service. It makes its first signing key itself; a key made by hand before that cannot be used
+   for 24 hours.
 6. Add the line of `deploy/lca-hub-backup.cron` to the crontab of `bots`.
 
 **Only Cloudflare may reach the web server.** The hub limits sign-in attempts by the address Cloudflare

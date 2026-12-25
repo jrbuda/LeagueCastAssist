@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
@@ -12,6 +13,7 @@ import pytest
 import uvicorn
 from fastapi.testclient import TestClient
 
+from app.claims_api import OpenStreams
 from app.main import create_app
 from app.permissions import GRANTABLE_SCOPES, TIER_SCOPES
 from conftest import FakeClock
@@ -265,6 +267,10 @@ def test_force_release(hub, alice, settings):
     url = f"/hub/claims/{claim['id']}/force-release"
     assert hub.post(url, json={"reason": "laptop died"}, headers=alice).status_code == 403
     admin = headers(hub, ADA, "Ada", "admin")
+    # A token from before Ada lost the role is not enough.
+    hub.app.state.gate.is_admin = lambda user_id: False
+    assert hub.post(url, json={"reason": "laptop died"}, headers=admin).status_code == 403
+    hub.app.state.gate.is_admin = lambda user_id: user_id == ADA
     assert hub.post(url, json={"reason": "ok"}, headers=admin).status_code == 400
     assert hub.post(url, json={"reason": "x" * 201}, headers=admin).status_code == 400
     assert hub.post(url, json={}, headers=admin).status_code == 400
@@ -276,6 +282,40 @@ def test_force_release(hub, alice, settings):
     forced = [line for line in lines if line["action"] == "claim.force_release"]
     assert forced[0]["detail"] == "laptop died"
     assert forced[0]["actor_id"] == ADA
+
+
+def test_a_lost_grant_frees_what_needed_it(hub, alice, bob):
+    claim = create(hub, alice, CH1, ["voicebots", f"autostream:{CH1}"]).json()["claim"]
+    plain = headers(hub, ALICE, "Alice", "producer")
+    renewed = hub.post(f"/hub/claims/{claim['id']}/renew", headers=plain)
+    assert renewed.json()["claim"]["resources"] == ["voicebots"]
+    assert create(hub, bob, CH1, [f"autostream:{CH1}"]).status_code == 201
+
+
+def test_losing_everything_ends_the_claim(hub, alice, bob):
+    claim = create(hub, alice, CH1, [f"autostream:{CH1}"]).json()["claim"]
+    plain = headers(hub, ALICE, "Alice", "producer")
+    answer = hub.post(f"/hub/claims/{claim['id']}/renew", headers=plain)
+    assert answer.status_code == 410 and "access removed" in answer.json()["detail"]
+    assert create(hub, bob, CH1, [f"autostream:{CH1}"]).status_code == 201
+
+
+def test_a_user_cannot_open_streams_without_end():
+    streams = OpenStreams(limit=2)
+    first = streams.add(ALICE, time.monotonic() + 60)
+    assert first and streams.add(ALICE, time.monotonic() - 1)  # its time is over
+    assert streams.add(ALICE, time.monotonic() + 60)
+    assert streams.add(ALICE, time.monotonic() + 60) is None
+    assert streams.add(BOB, time.monotonic() + 60)
+
+    async def one():
+        yield "x"
+
+    async def drain():
+        return [part async for part in streams.counted(ALICE, first, one())]
+
+    assert asyncio.run(drain()) == ["x"]
+    assert streams.add(ALICE, time.monotonic() + 60)
 
 
 # -- claim tokens ----------------------------------------------------------------

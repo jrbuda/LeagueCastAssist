@@ -242,8 +242,21 @@ def test_release_works_while_discord_is_down(hub, secret, members, real_clock):
     real_clock.advance(61)
     members.fail = True
     url = f"/hub/svc/claims/{claim_id}"
-    assert hub.post(f"{url}/renew", headers=svc(secret)).status_code == 502
+    # Discord's trouble does not end a show that is running, but nothing new starts.
+    assert hub.post(f"{url}/renew", headers=svc(secret)).status_code == 200
+    assert hub.patch(url, json={"add": []}, headers=svc(secret)).status_code == 502
+    assert claim(hub, svc(secret, BOB), channel=CH2).status_code == 502
     assert hub.delete(url, headers=svc(secret)).status_code == 200
+
+
+def test_a_web_user_can_say_the_nodes_are_still_needed(hub, secret):
+    claim_id = claim(hub, svc(secret, ALICE)).json()["claim"]["id"]
+    hub.app.state.claims.answer_by[claim_id] = 1
+    url = f"/hub/svc/claims/{claim_id}/still-here"
+    assert hub.post(url, headers=svc(secret, BOB)).status_code == 403
+    answer = hub.post(url, headers=svc(secret, ALICE))
+    assert answer.status_code == 200 and answer.json()["claim"].get("answer_by") is None
+    assert claim_id not in hub.app.state.claims.answer_by
 
 
 def test_every_call_is_audited(hub, secret, svc_settings):

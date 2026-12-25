@@ -130,6 +130,17 @@ def test_non_admin_is_refused(hub, admin_settings, method, path):
     assert changes(admin_settings) == []
 
 
+def test_a_removed_admin_cannot_make_themselves_admin(hub, guild, real_clock):
+    hub.app.state.tiers.set_role(ROLE_A, "admin")
+    alice = as_tier(hub, "admin", ALICE, "Alice")
+    url, body = f"{TIERS_URL}/users/{ALICE}", {"tier": "admin"}
+    assert hub.put(url, json=body, headers=alice).status_code == 200
+    assert hub.delete(url, headers=alice).status_code == 200
+    guild.members[ALICE] = ("Alice", [])
+    real_clock.advance(61)
+    assert hub.put(url, json=body, headers=alice).status_code == 403
+
+
 def test_round_trip(hub, admin_settings):
     admin = as_tier(hub, "admin")
     for path, tier in ((f"roles/{ROLE_A}", "viewer"), (f"users/{BOB}", "producer")):
