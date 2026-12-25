@@ -1,6 +1,6 @@
 """Smoke-test the lca media server.
 
-    python3 verify.py --base http://127.0.0.1:38030 --token LCA-...
+    python3 verify.py --base http://127.0.0.1:38030 --token <access token>
 
 Exit code 0 only if every check passes.
 """
@@ -21,7 +21,7 @@ def request(
     url = base.rstrip("/") + path
     headers = {"User-Agent": "LeagueCastAssist-Verify/1 (media server smoke test)"}
     if token:
-        headers["X-LCA-Token"] = token
+        headers["Authorization"] = f"Bearer {token}"
     headers.update(extra or {})
     req = urllib.request.Request(url, headers=headers)
     try:

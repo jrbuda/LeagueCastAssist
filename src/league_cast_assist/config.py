@@ -70,11 +70,8 @@ class CatalogSettings(BaseModel):
     base_url: str = "https://lca.budaslounge.com"
     manifest: str = "music/manifest.json"
     media_prefix: str = "media"
-    # Music is fetched with the producer's hub access token (contract §11.4). An old
-    # settings file's ``token`` field is ignored on load and dropped on the next save.
+    # Music is fetched with the producer's hub access token (contract §11.4).
     sync_on_launch: bool = True
-    # Legacy flag kept so older settings files load; superseded by sync_on_launch.
-    auto_check: bool = False
 
 
 class TelestratorSettings(BaseModel):

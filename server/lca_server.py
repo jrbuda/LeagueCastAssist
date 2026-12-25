@@ -9,9 +9,7 @@ Serves the music library described by ``manifest.json`` under ``lca.budaslounge.
 
 Auth: a hub access token (``Authorization: Bearer <jwt>``) with ``aud`` including
 ``media`` and the ``media:read`` scope, verified offline against the hub's JWKS
-(integration contract §3.1, §3.5). While ``LCA_LEGACY_TOKENS=1`` the old shared
-tokens also work; they are stored as sha256 hashes in ``tokens.json`` with labels
-and an ``enabled`` flag (send SIGHUP after editing, or restart the service).
+(integration contract §3.1, §3.5). Send SIGHUP after a new manifest, or restart.
 
 Run directly (waitress if available, otherwise Flask's server):
 
@@ -21,7 +19,6 @@ Configuration (environment, or the systemd EnvironmentFile):
 
     LCA_MEDIA_ROOT          default <script dir>/lca-media
     LCA_MANIFEST            default <script dir>/manifest.json
-    LCA_TOKENS_FILE         default <script dir>/tokens.json
     LCA_HOST / LCA_PORT     default 127.0.0.1 / 38030
     LCA_LOG_DIR             default <script dir>/logs
     LCA_LOG_RETENTION_DAYS  default 14
@@ -30,7 +27,6 @@ Configuration (environment, or the systemd EnvironmentFile):
     LCA_MAX_CONCURRENT      default 3     simultaneous media downloads per IP
     LCA_HUB_JWKS_URL        default http://127.0.0.1:38060/hub/.well-known/jwks.json
     LCA_HUB_ISSUER          default https://lca.budaslounge.com/hub   exact ``iss``
-    LCA_LEGACY_TOKENS       default 1     0 = only hub tokens work
 """
 
 from __future__ import annotations
@@ -40,8 +36,6 @@ import json
 import logging
 import mimetypes
 import os
-import re
-import secrets
 import signal
 import threading
 import time
@@ -61,7 +55,6 @@ STARTED_AT = datetime.now(timezone.utc).isoformat()
 
 MEDIA_ROOT = Path(os.environ.get("LCA_MEDIA_ROOT", SCRIPT_DIR / "lca-media")).resolve()
 MANIFEST_PATH = Path(os.environ.get("LCA_MANIFEST", SCRIPT_DIR / "manifest.json"))
-TOKENS_FILE = Path(os.environ.get("LCA_TOKENS_FILE", SCRIPT_DIR / "tokens.json"))
 LOG_DIR = Path(os.environ.get("LCA_LOG_DIR", SCRIPT_DIR / "logs"))
 LOG_RETENTION_DAYS = int(os.environ.get("LCA_LOG_RETENTION_DAYS", "14"))
 HOST = os.environ.get("LCA_HOST", "127.0.0.1")
@@ -73,7 +66,6 @@ HUB_JWKS_URL = os.environ.get(
     "LCA_HUB_JWKS_URL", "http://127.0.0.1:38060/hub/.well-known/jwks.json"
 )
 HUB_ISSUER = os.environ.get("LCA_HUB_ISSUER", "https://lca.budaslounge.com/hub")
-LEGACY_TOKENS = os.environ.get("LCA_LEGACY_TOKENS", "1").strip() != "0"
 
 AUDIENCE = "media"
 READ_SCOPE = "media:read"
@@ -118,55 +110,6 @@ def configure_logging() -> None:
         LOG_RETENTION_DAYS,
         removed,
     )
-
-
-# ── tokens ─────────────────────────────────────────────────────────────────
-class TokenStore:
-    """sha256-only token list with labels, so nothing secret sits on disk."""
-
-    def __init__(self, path: Path) -> None:
-        self._path = path
-        self._lock = threading.Lock()
-        self._tokens: dict[str, dict] = {}
-        self.reload()
-
-    def reload(self) -> None:
-        tokens: dict[str, dict] = {}
-        try:
-            payload = json.loads(self._path.read_text(encoding="utf-8"))
-            for entry in payload.get("tokens", []):
-                digest = str(entry.get("sha256", "")).strip().lower()
-                if not re.fullmatch(r"[0-9a-f]{64}", digest):
-                    LOGGER.warning("ignoring token entry with bad hash: %s", entry.get("id"))
-                    continue
-                tokens[digest] = entry
-        except FileNotFoundError:
-            LOGGER.warning("token file missing: %s (all requests will be rejected)", self._path)
-        except (OSError, ValueError):
-            LOGGER.exception("token file unreadable: %s", self._path)
-
-        with self._lock:
-            self._tokens = tokens
-        enabled = [entry.get("label") or entry.get("id") for entry in tokens.values()
-                   if entry.get("enabled", True)]
-        LOGGER.info("tokens loaded: %d total, enabled=%s", len(tokens), enabled)
-
-    def identify(self, token: str) -> str | None:
-        if not token:
-            return None
-        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
-        with self._lock:
-            entry = self._tokens.get(digest)
-        if entry is None or not entry.get("enabled", True):
-            return None
-        # compare_digest on the digest keeps timing uniform even though the dict
-        # lookup already happened.
-        if not secrets.compare_digest(digest, entry["sha256"]):
-            return None
-        return str(entry.get("id") or entry.get("label") or "token")
-
-
-TOKENS = TokenStore(TOKENS_FILE)
 
 
 # ── hub tokens ─────────────────────────────────────────────────────────────
@@ -217,10 +160,6 @@ class Refused(Exception):
     def __init__(self, status: int, code: str, detail: str) -> None:
         super().__init__(detail)
         self.status, self.code, self.detail = status, code, detail
-
-
-def looks_like_jwt(token: str) -> bool:
-    return token.count(".") == 2
 
 
 def verify_hub_token(token: str) -> dict:
@@ -367,9 +306,6 @@ def client_ip() -> str:
 
 
 def presented_token() -> str:
-    token = request.headers.get("X-LCA-Token", "").strip()
-    if token:
-        return token
     authorization = request.headers.get("Authorization", "")
     if authorization.lower().startswith("bearer "):
         return authorization[7:].strip()
@@ -384,13 +320,7 @@ def identify(token: str) -> str:
     """Who is asking, for the log; raises ``Refused`` (contract §3.5, §7)."""
     if not token:
         raise Refused(401, "token_missing", "Sign in to LeagueCastAssist to get music.")
-    if looks_like_jwt(token):
-        claims = verify_hub_token(token)
-        return f"hub:{claims['sub']}"
-    token_id = TOKENS.identify(token) if LEGACY_TOKENS else None
-    if token_id is None:
-        raise Refused(401, "token_invalid", "Sign in to LeagueCastAssist to get music.")
-    return token_id
+    return f"hub:{verify_hub_token(token)['sub']}"
 
 
 def guard(require_token: bool) -> Response | None:
@@ -525,9 +455,8 @@ def not_found(_error) -> Response:
 
 
 def reload_runtime(_signum=None, _frame=None) -> None:  # noqa: ANN001
-    LOGGER.info("SIGHUP: reloading manifest and tokens")
+    LOGGER.info("SIGHUP: reloading the manifest")
     MANIFEST.reload()
-    TOKENS.reload()
 
 
 def main() -> int:

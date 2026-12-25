@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import json
 import sys
@@ -17,7 +16,7 @@ from jwt.algorithms import OKPAlgorithm
 SERVER_DIR = Path(__file__).resolve().parents[1] / "server"
 ISSUER = "https://lca.budaslounge.com/hub"
 KID = "test-key-1"
-LEGACY = "legacy-secret-value"
+OLD = "LCA-shared-secret-value"
 
 
 @pytest.fixture
@@ -27,12 +26,8 @@ def key() -> Ed25519PrivateKey:
 
 @pytest.fixture
 def server(tmp_path, monkeypatch, key):  # noqa: ANN001, ANN201
-    tokens = tmp_path / "tokens.json"
-    digest = hashlib.sha256(LEGACY.encode()).hexdigest()
-    tokens.write_text(json.dumps({"tokens": [{"id": "old", "sha256": digest, "enabled": True}]}))
     manifest = tmp_path / "manifest.json"
     manifest.write_text(json.dumps({"library_version": "1", "tracks": []}))
-    monkeypatch.setenv("LCA_TOKENS_FILE", str(tokens))
     monkeypatch.setenv("LCA_MANIFEST", str(manifest))
     monkeypatch.setenv("LCA_MEDIA_ROOT", str(tmp_path))
     monkeypatch.setenv("LCA_LOG_DIR", str(tmp_path / "logs"))
@@ -133,36 +128,17 @@ def test_a_claim_token_for_media_is_read_only_enough(server, key) -> None:  # no
     assert get(server, bearer(claim)).status_code == 200
 
 
-def test_legacy_token_accepted_while_enabled(server) -> None:  # noqa: ANN001
-    server.LEGACY_TOKENS = True
-    assert get(server, {"X-LCA-Token": LEGACY}).status_code == 200
-    assert get(server, bearer(LEGACY)).status_code == 200
-    assert error(get(server, {"X-LCA-Token": "wrong"})) == (401, "token_invalid")
-
-
-def test_legacy_token_refused_when_disabled(server, key) -> None:  # noqa: ANN001
-    server.LEGACY_TOKENS = False
-    assert error(get(server, {"X-LCA-Token": LEGACY})) == (401, "token_invalid")
-    assert get(server, bearer(token(key))).status_code == 200
-
-
-def test_legacy_switch_reads_the_environment(tmp_path, monkeypatch, key) -> None:  # noqa: ANN001
-    monkeypatch.setenv("LCA_LEGACY_TOKENS", "0")
-    monkeypatch.setenv("LCA_LOG_DIR", str(tmp_path))
-    monkeypatch.syspath_prepend(str(SERVER_DIR))
-    sys.modules.pop("lca_server", None)
-    try:
-        assert importlib.import_module("lca_server").LEGACY_TOKENS is False
-    finally:
-        sys.modules.pop("lca_server", None)
+def test_the_old_shared_tokens_are_refused(server) -> None:  # noqa: ANN001
+    assert error(get(server, bearer(OLD))) == (401, "token_invalid")
+    assert error(get(server, {"X-LCA-Token": OLD})) == (401, "token_missing")
 
 
 def test_tokens_are_not_logged(server, key, caplog) -> None:  # noqa: ANN001
     hub_token = token(key, scopes=[])
     with caplog.at_level("DEBUG"):
         get(server, bearer(hub_token))
-        get(server, {"X-LCA-Token": LEGACY})
-    assert hub_token not in caplog.text and LEGACY not in caplog.text
+        get(server, bearer(OLD))
+    assert hub_token not in caplog.text and OLD not in caplog.text
 
 
 class Fetches:

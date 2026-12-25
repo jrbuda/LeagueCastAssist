@@ -19,10 +19,8 @@ Apache terminates the public side, Cloudflare terminates TLS in front of that, a
 /home/bots/LeagueCastAssistServer/
   server.py            the Flask service (waitress WSGI)
   make_manifest.py     regenerates manifest.json from lca-media/ (+ music.db for metadata)
-  issue_token.py       issue / disable tokens (stores sha256 only)
   verify.py            smoke test of all endpoints
   lca.env              runtime config (mode 600)
-  tokens.json          token hashes, labels, enabled flags (mode 600)
   manifest.json        generated; served from memory, reload on SIGHUP
   lca-media/music/     29 tracks, 513 MB
   lca-media/artwork/   10 images
@@ -53,7 +51,7 @@ Then verify from any machine:
 ```bash
 curl -s https://lca.budaslounge.com/health
 curl -s -o /dev/null -w '%{http_code}\n' https://lca.budaslounge.com/music/manifest.json   # 401
-curl -s -H "X-LCA-Token: $LCA_TOKEN" https://lca.budaslounge.com/music/manifest.json | head -c 200
+curl -s -H "Authorization: Bearer $LCA_TOKEN" https://lca.budaslounge.com/music/manifest.json | head -c 200
 ```
 
 ## Day-to-day
@@ -62,10 +60,7 @@ curl -s -H "X-LCA-Token: $LCA_TOKEN" https://lca.budaslounge.com/music/manifest.
 |---|---|
 | Add/replace media | copy into `lca-media/music/` or `lca-media/artwork/`, then regenerate and reload |
 | Regenerate manifest | `python3 make_manifest.py --media-root lca-media --db music.db --out manifest.json --min-app-version 0.7.0` |
-| Apply a new manifest/token list | `systemctl reload lca-media` (SIGHUP reloads manifest + tokens, no restart) |
-| Issue a token | `python3 issue_token.py --issue --label "LCA 0.7.1"` |
-| Retire a token | `python3 issue_token.py --disable --label "lca-0.7.0"` then reload |
-| List tokens | `python3 issue_token.py --list` |
+| Apply a new manifest | `systemctl reload lca-media` (SIGHUP, no restart) |
 | Smoke test | `python3 verify.py --token <token>` |
 | Logs | `tail -f logs/lca_*.log` |
 
@@ -80,8 +75,8 @@ curl -s -H "X-LCA-Token: $LCA_TOKEN" https://lca.budaslounge.com/music/manifest.
 
 Never leave a manually started instance running next to the unit — it wins the port and the unit fails to start.
 
-Tokens are hashed; the plaintext is only printed once when issued. The client ships one as the default of
-`catalog.token`, and rotation is "issue new → ship app → disable old after a release".
+A token is a hub access token with `media:read`: LCA gets one when a producer signs in, and it is valid for
+minutes. The server checks it with the hub's public keys and stores nothing about it.
 
 ## Why the manifest matters
 
