@@ -15,6 +15,7 @@
     .venv/bin/python manage.py import-voicebots-permissions <permissions.json> --guild <id>
     .venv/bin/python manage.py service-create <id>
     .venv/bin/python manage.py service-disable <id>
+    .venv/bin/python manage.py backup [<folder>] [--keep <days>]
 
 Settings come from the same environment as the service (``/etc/lca-hub.env``).
 """
@@ -23,11 +24,14 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import os
+import sqlite3
 import sys
 import time
 from collections.abc import Callable, Sequence
 
 from app.audit import AuditLog
+from app.backup import BackupError, back_up
 from app.config import Settings
 from app.db import Database
 from app.grants import GrantStore, describe, in_order
@@ -46,6 +50,12 @@ def _discord_id(value: str) -> str:
     if not (value.isdigit() and 15 <= len(value) <= 21):
         raise argparse.ArgumentTypeError(f"{value!r} is not a Discord id")
     return value
+
+
+def _days(value: str) -> int:
+    if not value.isdigit() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number of days")
+    return int(value)
 
 
 def _target(parser: argparse.ArgumentParser) -> None:
@@ -92,6 +102,9 @@ def _parser() -> argparse.ArgumentParser:
         "service-disable", help="refuse a web panel's credential from now on"
     )
     service_disable.add_argument("id", choices=SERVICE_IDS)
+    backup = commands.add_parser("backup", help="copy the database while the hub runs")
+    backup.add_argument("folder", nargs="?", help="default: backups, next to the database")
+    backup.add_argument("--keep", type=_days, default=14, help="how many days to keep (14)")
     return parser
 
 
@@ -250,11 +263,16 @@ def main(
             _keys(KeyStore(settings.key_dir, clock=clock), args)
         elif args.command.startswith("service-"):
             _services(settings, args, clock)
+        elif args.command == "backup":
+            folder = args.folder or os.path.join(os.path.dirname(settings.db_path), "backups")
+            print(f"saved {back_up(settings.db_path, folder, args.keep, clock())}")
         elif args.command == "import-voicebots-permissions":
             _import(settings, args, clock)
         else:
             _tiers(settings, args, clock)
-    except (GrantsError, KeyStoreError, ServiceError, SettingsError) as exc:
+    except (
+        BackupError, GrantsError, KeyStoreError, OSError, ServiceError, SettingsError, sqlite3.Error
+    ) as exc:  # fmt: skip
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0
