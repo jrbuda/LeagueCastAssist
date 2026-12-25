@@ -18,7 +18,7 @@ TOKEN = os.environ.get("LCA_TOKEN", "")
 def hit(path: str) -> int:
     request = urllib.request.Request(
         BASE + path,
-        headers={"X-LCA-Token": TOKEN, "User-Agent": "LCA-rate-check/1"},
+        headers={"Authorization": f"Bearer {TOKEN}", "User-Agent": "LCA-rate-check/1"},
     )
     try:
         with urllib.request.urlopen(request, timeout=10) as response:
