@@ -453,11 +453,11 @@ class AdminPage(QWidget):
         self._filling = False
 
     # ── actions ────────────────────────────────────────────────────────────
-    @staticmethod
-    def _selected(table: QTableWidget) -> tuple[str, str] | None:
+    def _selected(self, table: QTableWidget) -> tuple[str, str] | None:
         """``(key, label)`` of the selected row, if it may be changed."""
         rows = table.selectionModel().selectedRows()
         if not rows:
+            self._show_error("Select a row in the table first.")
             return None
         item = table.item(rows[0].row(), 0)
         key = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
@@ -550,7 +550,7 @@ class AdminPage(QWidget):
         user_id = item.data(Qt.ItemDataRole.UserRole)
         on = item.checkState() == Qt.CheckState.Checked
         if on and not self.confirm(
-            "Let this tester use the live overlays, AutoStream and POV PCs? "
+            "Let this tester use the live overlays, AutoStream and nodes? "
             "They are shared with real broadcasts."
         ):
             self._filling = True

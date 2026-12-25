@@ -196,3 +196,17 @@ def test_jwks_cache_refetch_rules(server, key) -> None:  # noqa: ANN001
     fetches.fail = True
     assert keys.key_for(KID) is not None  # the last good set survives a failed fetch
     assert fetches.count == 3
+
+
+def test_a_broken_music_list_never_looks_empty(server, tmp_path) -> None:  # noqa: ANN001
+    before = server.MANIFEST.raw()
+    server.MANIFEST._path.write_text("{ half a fi")
+    server.MANIFEST.reload()
+    assert server.MANIFEST.raw() == before
+    server.MANIFEST._path.unlink()
+    assert server.ManifestStore(server.MANIFEST._path).payload() == {}
+
+
+def test_the_address_is_the_one_that_apache_saw(server) -> None:  # noqa: ANN001
+    with server.app.test_request_context(headers={"X-Forwarded-For": "1.1.1.1, 203.0.113.9"}):
+        assert server.client_ip() == "203.0.113.9"

@@ -275,6 +275,10 @@ class VoiceBotsPage(QWidget):
         row.addWidget(QLabel("Voice delay, both teams"))
         row.addWidget(self.delay)
         row.addWidget(self.set_delay)
+        self.delay_note = QLabel("Not set yet: press Set delay.")
+        self.delay_note.setStyleSheet(TODO)
+        self.delay_note.hide()
+        row.addWidget(self.delay_note)
         row.addStretch(1)
         layout.addLayout(row)
 
@@ -440,6 +444,7 @@ class VoiceBotsPage(QWidget):
 
     def _on_delay_edited(self) -> None:
         self._delay_edited = True
+        self.delay_note.show()
 
     def _set_delay_clicked(self) -> None:
         self.delay.interpretText()
@@ -482,6 +487,7 @@ class VoiceBotsPage(QWidget):
     def render_all(self) -> None:
         allowed = self._claims.holds(SERVICE)
         self.hint.setVisible(not allowed)
+        self.delay_note.setVisible(self._delay_edited)
         for button in (self.start_all, self.stop_all, self.set_delay):
             button.setEnabled(allowed and SERVER not in self._calls)
         self.delay.setEnabled(allowed)

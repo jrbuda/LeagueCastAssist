@@ -1,14 +1,18 @@
-"""Fire enough requests to trip the per-IP limiter, then let it recover."""
+"""Fire enough requests to trip the per-IP limiter, then let it recover.
+
+The token comes from the environment: ``LCA_TOKEN=... python rate_check.py``.
+"""
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 import urllib.error
 import urllib.request
 
 BASE = "http://127.0.0.1:38030"
-TOKEN = "LCA-BuSaUSFtSMRkHtYKYMv_rWOVgQe9BEwtQW8aN_6yTUo"
+TOKEN = os.environ.get("LCA_TOKEN", "")
 
 
 def hit(path: str) -> int:

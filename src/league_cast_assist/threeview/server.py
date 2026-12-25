@@ -199,7 +199,7 @@ class FeedServer:
         except OSError:
             self.error = (
                 f"Port {port} on this PC is taken by another program, so OBS cannot get the feed. "
-                "Choose another port in the settings, on the Hub tab."
+                "Choose another port in the settings, under Account → Advanced."
             )
             return
         threading.Thread(

@@ -30,8 +30,8 @@ class SignInPrompt(QDialog):
         benefits.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(benefits)
         note = QLabel(
-            "What you can use depends on your roles in The Archives. Music and the "
-            "Telestrator work without signing in. You can sign in later from Settings → Account."
+            "What you can use depends on your roles in The Archives. Music needs one sign-in "
+            "to download it, the Telestrator none. You can also sign in later on the Control tab."
         )
         note.setObjectName("Muted")
         note.setWordWrap(True)

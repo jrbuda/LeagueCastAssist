@@ -200,11 +200,9 @@ class HubClient:
         except HubError as exc:
             if exc.code in ("gate_refused", "token_invalid"):
                 self._forget()
-                self.on_signed_out(
-                    exc.detail
-                    if exc.code == "gate_refused"
-                    else "You were signed out. Sign in again."
-                )
+                if exc.code == "token_invalid":
+                    exc.detail = "You were signed out. Sign in again."
+                self.on_signed_out(exc.detail)
             raise
         self._adopt(response)
         return refused

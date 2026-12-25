@@ -78,7 +78,7 @@ class MusicPage(QWidget):
         self._sign_in_bar.setObjectName("SignInBar")
         layout = QHBoxLayout(self._sign_in_bar)
         layout.setContentsMargins(10, 4, 10, 4)
-        label = QLabel("Sign in to sync music")
+        label = QLabel("Sign in once to download the music")
         layout.addWidget(label, 1)
         self._sign_in_button = QPushButton("Sign in with Discord")
         self._sign_in_button.clicked.connect(self.request_sign_in.emit)
@@ -326,14 +326,14 @@ class MusicPage(QWidget):
         layout.setSpacing(8)
         layout.addStretch(1)
 
-        title = QLabel("No music library yet")
+        title = QLabel("The music is not on this PC yet")
         title.setObjectName("SectionTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(title)
 
         self._empty_detail = QLabel(
-            "Download the shared library to get started. You can also put your own files "
-            "in the media folder and restart the app."
+            "Sign in, and LCA downloads it by itself. That can take a few minutes. "
+            "After that it also works without signing in."
         )
         self._empty_detail.setObjectName("Muted")
         self._empty_detail.setWordWrap(True)
@@ -519,8 +519,12 @@ class MusicPage(QWidget):
         self.next_weighted()
 
     def next_weighted(self) -> None:
+        here = [song for song in self._library.songs.values() if self._on_this_pc(song)]
+        if not here:
+            self.status_message.emit("The music is not on this PC yet. Press Download music.")
+            return
         song = selection.pick_weighted(
-            self._library.songs.values(),
+            here,
             self._library.play_history(),
             self._library.votes_by_song(),
             self._pending_song_id,
@@ -531,6 +535,10 @@ class MusicPage(QWidget):
             )
             return
         self.play_song(song)
+
+    def _on_this_pc(self, song: Song) -> bool:
+        path = resolve_media(self._media_root, song.file_path)
+        return path is not None and path.is_file()
 
     def toggle_pause(self) -> None:
         self._engine.toggle_pause()
@@ -578,8 +586,9 @@ class MusicPage(QWidget):
             self._load_artwork(self._current)
         self._refresh_library()
 
-    def apply_settings(self) -> None:
-        """Re-apply persisted volume curve, fades and routing after Settings."""
+    def apply_settings(self, settings: AppSettings) -> None:
+        """Take over the settings that the dialog made, and what they say about the sound."""
+        self._settings = settings
         volume = self._settings.music.volume
         self._volume.blockSignals(True)
         self._volume.setValue(volume)
@@ -620,7 +629,10 @@ class MusicPage(QWidget):
                 item.setData(Qt.ItemDataRole.UserRole, song.song_id)
                 self._table.setItem(index, column, item)
 
-        has_library = bool(self._library.songs) and self._library.available
+        # The list comes with LCA, the music does not: without a file nothing can play.
+        has_library = self._library.available and any(
+            map(self._on_this_pc, self._library.songs.values())
+        )
         self._library_stack.setCurrentIndex(0 if has_library else 1)
         if not self._library.available:
             self._empty_detail.setText(
@@ -630,7 +642,7 @@ class MusicPage(QWidget):
         count = len(self._library.songs)
         size_mb = self._media_size_mb()
         self._library_summary.setText(
-            f"{count} tracks · {size_mb:,.0f} MB" if count else "no tracks"
+            f"{count} tracks · {size_mb:,.0f} MB" if has_library else "not on this PC yet"
         )
 
     def _media_size_mb(self) -> float:

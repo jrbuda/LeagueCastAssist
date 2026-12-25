@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QEvent, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QDoubleSpinBox,
@@ -105,7 +105,10 @@ def lane_text(lane: dict[str, Any]) -> str:
 def sync_text(view: dict[str, Any], sending: bool, playing: bool = False) -> str:
     """What the producer has to know or do, or nothing while all is well."""
     if view.get("clock") == "wrong_game":
-        return "The nodes are in a different match."
+        return (
+            "The nodes are in a different match. Open the same match on this PC, or press Leave "
+            "and join again."
+        )
     if view.get("clock") == "no_clock":
         if sending:
             return "Waiting for your game clock to arrive."
@@ -231,6 +234,7 @@ class ThreeViewPage(QWidget):
         self.players.setMaximumHeight(130)
         self.players.setPlainText("\n".join(self._settings().threeview.players))
         self.players.textChanged.connect(self.render_all)
+        self.players.installEventFilter(self)  # saves the list when the box is left
         layout.addWidget(self.players)
         self.wrong = _plain()
         self.wrong.setObjectName("Muted")
@@ -304,8 +308,8 @@ class ThreeViewPage(QWidget):
         self.view_status = _plain()
         layout.addWidget(self.view_status)
         row = QHBoxLayout()
-        self.start = self._button("Start", self._start_clicked)
-        self.stop = self._button("Stop", lambda: self._act("view_stop", {}))
+        self.start = self._button("Start picture", self._start_clicked)
+        self.stop = self._button("Stop picture", self._stop_clicked)
         self.sync = self._button("Sync now", lambda: self._act("view_sync", {}, clock=True))
         self.sync.setToolTip("Lines the three screens up with the game on your PC")
         self.trim = _Trim()
@@ -319,7 +323,7 @@ class ThreeViewPage(QWidget):
             "Higher shows a later moment. Press Sync now to use it."
         )
         self.trim.editingFinished.connect(self._trim_changed)
-        for widget in (self.start, self.stop, self.sync, QLabel("Fine adjustment"), self.trim):
+        for widget in (self.start, self.sync, QLabel("Fine adjustment"), self.trim, self.stop):
             row.addWidget(widget)
         row.addStretch(1)
         layout.addLayout(row)
@@ -541,8 +545,20 @@ class ThreeViewPage(QWidget):
 
     def _fill_clicked(self) -> None:
         if names := self._game_players():
+            typed = self.players.toPlainText().split("\n")
+            others = {t.strip().casefold() for t in typed if t.strip()}
+            others -= {name.casefold() for name in names}
+            if others and not self.confirm("Replace the list with the players of this match?"):
+                return
             self.players.setPlainText("\n".join(names))
             self._remember(names)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: ANN001, N802
+        if watched is self.players and event.type() == QEvent.Type.FocusOut:
+            names, wrong = riot_ids(self.players.toPlainText())
+            if not wrong:
+                self._remember(names)
+        return super().eventFilter(watched, event)
 
     def _remember(self, names: list[str]) -> None:
         settings = self._settings().threeview
@@ -616,6 +632,10 @@ class ThreeViewPage(QWidget):
     def _start_clicked(self) -> None:
         self._act("view_start", self._choice(), clock=True)
 
+    def _stop_clicked(self) -> None:
+        if self.confirm("Stop the picture?\n\nThe three screens disappear from OBS."):
+            self._act("view_stop", {})
+
     def _trim_changed(self) -> None:
         settings = self._settings().threeview
         if settings.trim_seconds != self.trim.value():
@@ -625,6 +645,8 @@ class ThreeViewPage(QWidget):
 
     def _copy_clicked(self) -> None:
         QGuiApplication.clipboard().setText(page_address(self._settings().threeview.port))
+        self.copy.setText("Copied")
+        QTimer.singleShot(2000, self.copy, lambda: self.copy.setText("Copy OBS address"))
 
     def _help_clicked(self) -> None:
         if self._help is None:
@@ -645,6 +667,8 @@ class ThreeViewPage(QWidget):
         nodes = self.held
         if not self._friends.keys() >= set(nodes):
             return None  # the nodes are still being asked
+        if any(self._friends[node] is None for node in nodes):
+            return None  # or still starting
         if all(names & (self._friends[node] or set()) for node in nodes):
             return self.attach_box
         return self.friends_box
@@ -723,7 +747,7 @@ class ThreeViewPage(QWidget):
             if friends is not None and name in friends:
                 text = "accepted"
             elif node in self._friends and friends is None:
-                text = self._sent.get((node, name)) or "League does not answer"
+                text = self._sent.get((node, name)) or "starting, or League does not answer"
             else:
                 text = self._sent.get((node, name)) or "not a friend"
             cell.setText(text)
@@ -737,7 +761,12 @@ class ThreeViewPage(QWidget):
         self.attach.setEnabled(not busy and not live and not lonely and self._state is not None)
         self.detach.setEnabled(not busy and bool(nodes))
         text = ""
-        if ready and lonely and not live:
+        starting = [node for node in lonely if self._friends.get(node) is None]
+        if ready and starting and not live:
+            text = (
+                f"Waiting for {and_list(starting)} to start. LCA then checks who has accepted."
+            )
+        elif ready and lonely and not live:
             text = f"Nobody on the list has accepted {and_list(lonely)} yet."
         self.attach_hint.setText(text)
         self.attach_hint.setVisible(bool(text))
@@ -794,7 +823,12 @@ class ThreeViewPage(QWidget):
         self.stop.setEnabled(not busy and view is not None)
         self.sync.setEnabled(not busy and view is not None)
         if view is None:
-            hint, text = "", "The view is not running."
+            hint, text = "", "The picture is not running."
+            if self._steering and not self.start.isEnabled() and not busy:
+                text += (
+                    " First the nodes join the match (step 3), then you choose three players "
+                    "(step 4)."
+                )
         else:
             hint = sync_text(view, self._clock_report() is not None, self._match.playing)
             lines = ["The view is running." if view.get("running") else "The view is starting."]

@@ -319,6 +319,7 @@ def page(qapp, client, fake, clock) -> ControlPage:  # noqa: ANN001
         fake, on_change=control._claim_changed.emit, clock=clock, start_thread=False
     )  # type: ignore[arg-type]
     control._set_channels([CHANNEL, "thearchiveslol2"])
+    control._channel.setCurrentText(CHANNEL)
     yield control
     control.deleteLater()
 
@@ -538,11 +539,13 @@ def test_lost_claim_banners(qapp, page, fake, clock) -> None:  # noqa: ANN001
     fake.fail = [unreachable()] * 100
     advance(page.claim_session, clock, 30)
     qapp.processEvents()
-    assert page._banner.text() == "Connection to the hub lost, retrying"
+    assert page._banner.text().startswith("Connection to the hub lost, trying again.")
     assert not page._banner.isHidden()
     advance(page.claim_session, clock, 60)
     qapp.processEvents()
-    assert page._banner.text() == "Your claim ended: the connection to the hub was lost"
+    assert page._banner.text().startswith(
+        "Your claim ended: the connection to the hub was lost. Open the Claim tab"
+    )
 
 
 def test_test_server_bar_only_on_a_test_server(qapp, hub, ring) -> None:  # noqa: ANN001
@@ -607,3 +610,48 @@ def test_control_tab_follows_the_role(
 class Skip:
     def exec(self) -> int:
         return 0
+
+
+def test_the_user_chooses_the_channel(page) -> None:  # noqa: ANN001
+    page._channel.setCurrentIndex(-1)
+    page._on_doc(doc())
+    box(page, "voicebots").setChecked(True)
+    box(page, "overlay:").setChecked(True)
+    assert not page._claim.isEnabled()
+    assert page._note.text() == "Choose the Twitch channel first."
+    page._channel.setCurrentText("thearchiveslol2")
+    assert page._claim.isEnabled() and page._note.isHidden()
+    assert page._ticked == {"voicebots", "overlay:thearchiveslol2"}
+    page._set_channels([CHANNEL, "thearchiveslol2"])  # asked again: the choice stays
+    assert page._channel.currentText() == "thearchiveslol2"
+    page._set_channels(["another", "server"])
+    assert page._channel.currentText() == "" and "overlay:" in page._ticked
+
+
+def test_a_tick_goes_when_somebody_else_takes_it(page) -> None:  # noqa: ANN001
+    page._on_doc(doc())
+    box(page, "voicebots").setChecked(True)
+    held_by = {"claim_id": "clm_x", "name": "Ana", "channel": "thearchiveslol2"}
+    page._on_doc(doc({"id": "voicebots", "held_by": held_by}))
+    assert page._ticked == set() and not page._claim.isEnabled()
+
+
+def test_the_hub_out_of_reach_is_tried_again(page) -> None:  # noqa: ANN001
+    page._active = True
+    page._hub.client.user = None  # remembered sign-in, not confirmed yet
+    page._hub.error = "Could not reach the hub."
+    page._on_hub_changed()
+    assert page._stack.currentIndex() == 2 and page._retry.isActive()
+    assert "Trying again by itself" in page._waiting.text()
+    tried = []
+    page._hub.resume = lambda: tried.append(1)
+    page._try_hub_again()
+    assert tried == [1]
+    page._active = False
+    page._retry.stop()
+
+
+def test_a_sign_in_that_the_hub_ends_is_shown(qapp, page) -> None:  # noqa: ANN001
+    page._hub.client.on_signed_out("You were signed out. Sign in again.")
+    qapp.processEvents()
+    assert page._sign_in_note.text() == "You were signed out. Sign in again."

@@ -200,6 +200,7 @@ def refresh(page: AutoStreamPage) -> None:
 def page(session, claims, api):  # noqa: ANN001, ANN201
     permit(session, "leaguestream:view", "leaguestream:solo")
     page = AutoStreamPage(session, claims, client=api)
+    page.confirm_live = lambda _channel: True
     claims._on_change = page.render_all
     page.on_hub_changed()
     page.show()
@@ -235,10 +236,10 @@ def test_the_status_shows_nodes_streams_and_paths(page, portal) -> None:  # noqa
     ]
     refresh(page)
     assert page.streams.text().splitlines() == [
-        f"{CHANNEL}: LIVE on Twitch, live, map 1 of 3, scene Game",
-        f"node1, code {CODE}",
+        f"{CHANNEL}: LIVE on Twitch. Game 1 of 3. Scene: Game.",
+        f"Node: node1, tournament code {CODE}",
         "bigbuda: failed",
-        f"node1, code {CODE}",
+        f"Node: node1, tournament code {CODE}",
         "Last error: no lobby",
     ]
     assert {auth for *_, auth in portal.calls} == {ACCESS}
@@ -304,7 +305,7 @@ def test_while_it_runs_there_are_scenes_and_no_start(live, portal) -> None:  # n
     portal.solo[0]["scene"].update(current="Break", by_hand=True)
     refresh(live)
     assert [n for n, b in live.scenes.items() if b.styleSheet()] == ["Break"]
-    assert "scene Break (chosen by hand)" in live.streams.text()
+    assert "Scene: Break (chosen by hand)" in live.streams.text()
 
 
 def test_another_channels_autostream_cannot_be_steered(page, claims, portal) -> None:  # noqa: ANN001
@@ -456,3 +457,12 @@ def test_the_control_tab_has_it_for_signed_in_users_only(qapp, hub, ring) -> Non
     assert control.autostream_page.workers == []  # never shown, so it asked nothing
     control.autostream_page.shutdown()
     control.shutdown()
+
+
+def test_going_live_is_asked_first(page, claims, portal) -> None:  # noqa: ANN001
+    claims.create(CHANNEL, [AUTOSTREAM, "pov-node:node1"])
+    page.code.setText(CODE)
+    asked = []
+    page.confirm_live = lambda channel: asked.append(channel) or False
+    page.start.click()
+    assert asked == [CHANNEL] and portal.posts() == [] and page.workers == []

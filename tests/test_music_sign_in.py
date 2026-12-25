@@ -39,6 +39,8 @@ class _Worker(QObject):
     failed = Signal(str)
     finished = Signal()
 
+    def cancel(self) -> None: ...
+
 
 class _Thread:
     def start(self) -> None: ...

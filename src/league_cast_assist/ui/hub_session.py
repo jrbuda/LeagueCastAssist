@@ -39,6 +39,7 @@ class HubSession(QObject):
     """``changed`` follows every start and end of an operation."""
 
     changed = Signal()
+    _signed_out = Signal(str)  # comes from any thread
 
     def __init__(self, client: HubClient, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -51,6 +52,13 @@ class HubSession(QObject):
         self.claim_held = False
         self.before_sign_out: Callable[[], object] | None = None
         self._cancelled = threading.Event()
+        self._signed_out.connect(self._on_signed_out)
+        client.on_signed_out = self._signed_out.emit
+
+    def _on_signed_out(self, reason: str) -> None:
+        """The hub ended the sign-in by itself, for example during a renew."""
+        self.error = reason
+        self.changed.emit()
 
     @property
     def busy(self) -> bool:

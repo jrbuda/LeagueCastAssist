@@ -33,6 +33,7 @@ from league_cast_assist.ui.comms import (
     DISPLAY_MODES,
     POPUP_CORNERS,
 )
+from league_cast_assist.ui.hints import show_trouble
 from league_cast_assist.ui.hub_session import HubSession
 from league_cast_assist.ui.media_download_dialog import MediaDownloadDialog
 from league_cast_assist.ui.roles import RoleButtons, shows_hub
@@ -697,7 +698,7 @@ class SettingsDialog(QDialog):
             self._download_status.setText("CommunityDragon download cancelled")
             return
         self._download_status.setText("CommunityDragon download failed")
-        QMessageBox.critical(self, "CommunityDragon Download Failed", traceback_text)
+        show_trouble(self, "CommunityDragon Download Failed", traceback_text)
 
     def _download_finished(self) -> None:
         self._download_all_button.setEnabled(True)
