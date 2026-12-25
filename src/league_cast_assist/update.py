@@ -14,6 +14,7 @@ from pathlib import Path
 import httpx
 
 from league_cast_assist import __version__
+from league_cast_assist.net import options
 
 GITHUB_OWNER = "jrbuda"
 GITHUB_REPO = "LeagueCastAssist"
@@ -118,9 +119,11 @@ class UpdateService:
 
     async def check_latest(self, current_version: str = __version__) -> UpdateCheckResult:
         async with httpx.AsyncClient(
-            follow_redirects=True,
-            headers=_github_headers(current_version),
-            timeout=httpx.Timeout(20.0, connect=5.0),
+            **options(
+                follow_redirects=True,
+                headers=_github_headers(current_version),
+                timeout=httpx.Timeout(20.0, connect=5.0),
+            )
         ) as client:
             response = await client.get(self._latest_release_url)
 
@@ -197,11 +200,17 @@ class UpdateService:
         try:
             checksum = sha256()
             async with httpx.AsyncClient(
-                follow_redirects=True,
-                headers=_download_headers(),
-                timeout=httpx.Timeout(120.0, connect=10.0),
+                **options(
+                    follow_redirects=True,
+                    headers=_download_headers(),
+                    timeout=httpx.Timeout(120.0, connect=10.0),
+                )
             ) as client:
                 expected_sha256 = await _expected_sha256(client, release.asset)
+                if expected_sha256 is None:
+                    raise UpdateError(
+                        "The update has no checksum to verify it with, so it was not installed."
+                    )
                 async with client.stream("GET", release.asset.browser_download_url) as response:
                     response.raise_for_status()
                     header_length = response.headers.get("Content-Length")
@@ -216,7 +225,7 @@ class UpdateService:
                             downloaded += len(chunk)
                             if progress_callback:
                                 progress_callback("Downloading app update", downloaded, total)
-            if expected_sha256 and checksum.hexdigest().lower() != expected_sha256.lower():
+            if checksum.hexdigest().lower() != expected_sha256.lower():
                 raise UpdateError("Downloaded update failed SHA-256 verification")
         except Exception:
             try:
@@ -312,9 +321,11 @@ async def fetch_release_notes(version: str) -> str:
     url = RELEASE_BY_TAG_API_URL_TEMPLATE.format(tag=tag)
     try:
         async with httpx.AsyncClient(
-            follow_redirects=True,
-            headers=_github_headers(version),
-            timeout=httpx.Timeout(15.0, connect=5.0),
+            **options(
+                follow_redirects=True,
+                headers=_github_headers(version),
+                timeout=httpx.Timeout(15.0, connect=5.0),
+            )
         ) as client:
             response = await client.get(url)
             if response.status_code != 200:

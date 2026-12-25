@@ -30,10 +30,12 @@ from league_cast_assist.models import MatchState
 from league_cast_assist.music.library import MusicLibrary
 from league_cast_assist.music.paths import media_root
 from league_cast_assist.music.playback import PlaybackEngine
+from league_cast_assist.net import options
 from league_cast_assist.resources import app_icon_path, seed_music_db_path
 from league_cast_assist.ui.control_page import ControlPage
 from league_cast_assist.ui.debug_dialog import DebugSimulationDialog
 from league_cast_assist.ui.detachable_tabs import DetachableTabWidget, clamp_geometry
+from league_cast_assist.ui.hints import show_trouble
 from league_cast_assist.ui.hub_session import HubSession
 from league_cast_assist.ui.match_page import MatchPage
 from league_cast_assist.ui.media_download_dialog import MediaDownloadDialog
@@ -71,6 +73,7 @@ from league_cast_assist.update import (
 )
 
 ACTIVITY_TICK_MS = 1000
+MESSAGE_MS = 12_000
 LAUNCH_SYNC_DELAY_MS = 4000
 
 
@@ -87,6 +90,8 @@ class MainWindow(QMainWindow):
         self._thread = None
         self._worker: DataWorker | None = None
         self._closing = False
+        self._may_close = False  # Windows shuts down, or an update is installed
+        QApplication.instance().commitDataRequest.connect(self._allow_close)
         self._restart_after_stop = False
         self._debug_simulation_active = False
         self._debug_data_thread = None
@@ -110,7 +115,8 @@ class MainWindow(QMainWindow):
         icon_path = app_icon_path()
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
-        self.resize(1280, 860)
+        room = self.screen().availableGeometry()  # small laptops, and 150 % scaling
+        self.resize(min(1280, room.width() - 16), min(860, room.height() - 48))
 
         # Music stack: engine + library outlive the page so tear-off is lossless.
         self._media_root = media_root(self._settings)
@@ -118,12 +124,16 @@ class MainWindow(QMainWindow):
         self._library.open()
         self._playback = PlaybackEngine(self)
 
-        _was_first_launch_complete = self._settings.first_launch_complete
+        _was_first_launch_complete = self._settings.ui.role is not None
+        start_on_control = False
         self._hub = self._build_hub_session()
         if show_onboarding:
-            self._show_first_launch_if_needed()
-            if self._ask_role_if_needed():
+            asked = self._ask_role_if_needed()
+            if self._match_enabled():  # the pictures are only on the Match tab
+                self._show_first_launch_if_needed()
+            if asked:
                 self._offer_sign_in()
+                start_on_control = shows_hub(self._settings.ui.role)
         self._build_ui()
         self._apply_role()
         self._build_menu()
@@ -133,7 +143,7 @@ class MainWindow(QMainWindow):
         self._sync_strip()
         if not self._settings.music.overlay_enabled:
             # Cheap discoverability for "where is my OBS window?".
-            self.statusBar().showMessage(
+            self._say(
                 "OBS 'Now Playing' window is hidden — enable it in Settings → Music "
                 "or File → Show OBS Now Playing Window."
             )
@@ -168,7 +178,9 @@ class MainWindow(QMainWindow):
 
         # Land on the page the user will want while no game state is known yet;
         # a detected game flips to the match page on the first poll.
-        if (
+        if start_on_control:
+            self._tabs.setCurrentWidget(self._control_page)
+        elif (
             self._music_enabled()
             and self._settings.focus.show_music_when_idle
             and not self._tabs.is_detached(self._music_page)
@@ -273,12 +285,14 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(root)
 
-        status = QStatusBar()
-        status.showMessage("Starting")
-        self.setStatusBar(status)
+        self.setStatusBar(QStatusBar())
+        # A place of its own, or every poll would wipe what the rest of LCA has to say.
+        self._league_status = QLabel("Starting")
+        self._league_status.setObjectName("Muted")
+        self.statusBar().addPermanentWidget(self._league_status)
 
-        self._match_page.status_message.connect(self.statusBar().showMessage)
-        self._music_page.status_message.connect(self.statusBar().showMessage)
+        self._match_page.status_message.connect(self._say)
+        self._music_page.status_message.connect(self._say)
         self._music_page.settings_changed.connect(self._persist_settings)
         self._music_page.request_media_download.connect(self.open_media_download)
         self._music_page.request_sign_in.connect(lambda: SignInPrompt(self._hub, self).exec())
@@ -416,7 +430,7 @@ class MainWindow(QMainWindow):
         client = HubClient(
             hub.base_url,
             TokenStore(),
-            httpx.Client(timeout=10),
+            httpx.Client(**options(timeout=10)),
             user_id=hub.user_id,
             user_name=hub.user_name,
             server=hub.server,
@@ -441,7 +455,7 @@ class MainWindow(QMainWindow):
             self._settings, self._control_page.live_game_data.update
         )
         self._worker.state_updated.connect(self._update_state)
-        self._worker.status_updated.connect(self.statusBar().showMessage)
+        self._worker.status_updated.connect(self._league_status.setText)
         self._worker.patch_update_available.connect(self._show_patch_update_available)
         self._worker.failed.connect(self._show_worker_failure)
         self._worker.finished.connect(self._on_worker_finished)
@@ -451,20 +465,23 @@ class MainWindow(QMainWindow):
     def _restart_worker(self) -> None:
         if self._worker is not None and self._thread is not None and self._thread.isRunning():
             self._restart_after_stop = True
-            self.statusBar().showMessage("Restarting data polling")
+            self._say("Restarting data polling")
             self._worker.stop()
             return
         self._start_worker()
+
+    def _say(self, message: str, milliseconds: int = MESSAGE_MS) -> None:
+        self.statusBar().showMessage(message, milliseconds)
 
     def _refresh_now(self) -> None:
         if self._worker is None:
             self._start_worker()
             return
-        self.statusBar().showMessage("Refreshing Riot local data")
+        self._say("Refreshing Riot local data")
         self._worker.request_refresh()
 
     def _show_worker_failure(self, traceback_text: str) -> None:
-        QMessageBox.critical(self, "Data worker failed", traceback_text)
+        show_trouble(self, "Data worker failed", traceback_text)
 
     def _on_worker_finished(self) -> None:
         self._match_page.refresh_images()
@@ -489,7 +506,7 @@ class MainWindow(QMainWindow):
         self._match_page.update_state(state)
         self._control_page.voicebots_page.on_match_state(state)
         self._control_page.threeview_page.on_match_state(state)
-        self.statusBar().showMessage(state.status)
+        self._league_status.setText(state.status)
 
         if self._debug_simulation_active or state.source == "debug":
             self._update_status_pill(state)
@@ -519,11 +536,15 @@ class MainWindow(QMainWindow):
 
     def _handle_activity(self, event: ActivityEvent) -> None:
         self._initial_focus_done = True
+        # Whoever is on the Control tab is running something right now: leave them there.
+        working = self._tabs.currentWidget() is self._control_page
         if event == ActivityEvent.GAME_STARTED:
             self._cancel_auto_start()
-            self._focus_match(raise_window=self._settings.focus.raise_match_in_game)
+            if not working:
+                self._focus_match(raise_window=self._settings.focus.raise_match_in_game)
         elif event == ActivityEvent.GAME_ENDED:
-            self._focus_music(raise_window=self._settings.focus.raise_music_when_idle)
+            if not working:
+                self._focus_music(raise_window=self._settings.focus.raise_music_when_idle)
             self._maybe_schedule_auto_start()
             if self._media_sync_pending:
                 self._media_sync_pending = False
@@ -551,10 +572,10 @@ class MainWindow(QMainWindow):
     def sync_media_now(self) -> None:
         """Force a manifest check + download (Settings / File menu)."""
         if self._media_thread is not None:
-            self.statusBar().showMessage("A media sync is already running.", 4000)
+            self._say("A media sync is already running.", 4000)
             return
         if not self._hub.client.signed_in:
-            self.statusBar().showMessage("Sign in to sync music.", 6000)
+            self._say("Sign in to sync music.", 6000)
             return
         self._run_media_sync(silent=False)
 
@@ -567,7 +588,7 @@ class MainWindow(QMainWindow):
 
     def _run_media_sync(self, silent: bool) -> None:
         self._media_silent = silent
-        self.statusBar().showMessage("Checking the music library…")
+        self._say("Checking the music library…")
         thread, worker = start_catalog_download_worker(
             self._settings,
             self._media_root,
@@ -584,9 +605,9 @@ class MainWindow(QMainWindow):
 
     def _on_media_progress(self, message: str, current: int, total: int) -> None:
         if total > 0:
-            self.statusBar().showMessage(f"Music library: {message}")
+            self._say(f"Music library: {message}")
         else:
-            self.statusBar().showMessage(f"Music library: {message}")
+            self._say(f"Music library: {message}")
 
     def _on_media_sync_finished(self, report) -> None:  # noqa: ANN001
         self._library.reload()
@@ -595,8 +616,8 @@ class MainWindow(QMainWindow):
         orphaned = getattr(report, "orphaned", []) or []
         failed = getattr(report, "failed", []) or []
         if failed:
-            self.statusBar().showMessage(
-                f"Music library: {len(failed)} file(s) failed — see File → Music Media…",
+            self._say(
+                f"Music library: {len(failed)} file(s) failed — see File → Download Music…",
                 10000,
             )
             return
@@ -606,12 +627,12 @@ class MainWindow(QMainWindow):
                 parts.append(f"{downloaded} track(s) updated")
             if orphaned:
                 parts.append(f"{len(orphaned)} quarantined")
-            self.statusBar().showMessage(f"Music library: {', '.join(parts)}", 8000)
+            self._say(f"Music library: {', '.join(parts)}", 8000)
         elif not self._media_silent:
-            self.statusBar().showMessage("Music library is up to date.", 5000)
+            self._say("Music library is up to date.", 5000)
 
     def _on_media_sync_failed(self, message: str) -> None:
-        self.statusBar().showMessage(f"Music library sync failed: {message}", 12000)
+        self._say(f"Music library sync failed: {message}", 12000)
 
     def _on_media_worker_finished(self) -> None:
         if self._media_thread is not None:
@@ -672,7 +693,7 @@ class MainWindow(QMainWindow):
             self._set_pill("● League client not connected", "StatusPillIdle")
             return
         phase = state.phase or "Connected"
-        self._set_pill(f"● {phase} — music focus", "StatusPillMusic")
+        self._set_pill(f"● {phase}", "StatusPillMusic")
 
     def _set_pill(self, text: str, object_name: str) -> None:
         self._status_pill.setText(text)
@@ -690,7 +711,7 @@ class MainWindow(QMainWindow):
             self._start_music_now()
             return
         self._auto_start_remaining = delay
-        self.statusBar().showMessage(f"Music starts in {delay}s")
+        self._say(f"Music starts in {delay}s")
         self._auto_start_timer.start()
 
     def _auto_start_tick(self) -> None:
@@ -699,15 +720,15 @@ class MainWindow(QMainWindow):
             self._auto_start_timer.stop()
             self._start_music_now()
             return
-        self.statusBar().showMessage(f"Music starts in {self._auto_start_remaining}s")
+        self._say(f"Music starts in {self._auto_start_remaining}s")
 
     def _cancel_auto_start(self) -> None:
         if self._auto_start_timer.isActive():
             self._auto_start_timer.stop()
-            self.statusBar().showMessage("Automatic music start cancelled")
+            self._say("Automatic music start cancelled")
 
     def _start_music_now(self) -> None:
-        self.statusBar().showMessage("Starting music automatically")
+        self._say("Starting music automatically")
         self._music_page.start_break()
 
     # ── music wiring ───────────────────────────────────────────────────────
@@ -825,7 +846,7 @@ class MainWindow(QMainWindow):
     def _dock_music(self) -> None:
         if self._tabs.is_detached(self._music_page):
             self._tabs.redock(self._music_page)
-            self.statusBar().showMessage("Music page docked")
+            self._say("Music page docked")
 
     def _show_match_tab(self) -> None:
         if not self._match_enabled():
@@ -857,7 +878,7 @@ class MainWindow(QMainWindow):
         self._telestrator_page.apply_settings(self._settings)
         self._match_page.set_hover_to_describe(self._settings.ui.hover_to_describe)
         self._apply_media_root()
-        self._music_page.apply_settings()
+        self._music_page.apply_settings(self._settings)
         self._activity.set_idle_delay(self._settings.focus.idle_return_delay_seconds)
         self._overlay_action.blockSignals(True)
         self._overlay_action.setChecked(self._settings.music.overlay_enabled)
@@ -890,7 +911,7 @@ class MainWindow(QMainWindow):
         if dialog.synced:
             self._library.reload()
             self._music_page.refresh_all()
-            self.statusBar().showMessage("Music library updated")
+            self._say("Music library updated")
 
     def _apply_media_root(self) -> None:
         root = media_root(self._settings)
@@ -919,14 +940,14 @@ class MainWindow(QMainWindow):
     def _check_for_updates_manual(self) -> None:
         if self._update_check_thread is not None:
             self._manual_update_check = True
-            self.statusBar().showMessage("Already checking for app updates")
+            self._say("Already checking for app updates")
             return
         self._start_update_check(manual=True)
 
     def _start_update_check(self, manual: bool) -> None:
         self._manual_update_check = manual
         if manual:
-            self.statusBar().showMessage("Checking for app updates")
+            self._say("Checking for app updates")
         self._update_check_thread, self._update_check_worker = start_update_check_worker(
             __version__
         )
@@ -975,7 +996,7 @@ class MainWindow(QMainWindow):
         self._start_update_download(release)
 
     def _start_update_download(self, release: UpdateRelease) -> None:
-        self.statusBar().showMessage("Downloading app update")
+        self._say("Downloading app update")
         self._update_download_thread, self._update_download_worker = start_update_download_worker(
             release
         )
@@ -986,7 +1007,7 @@ class MainWindow(QMainWindow):
         self._update_download_thread.start()
 
     def _on_app_download_progress(self, message: str, current: int, total: int) -> None:
-        self.statusBar().showMessage(message)
+        self._say(message)
 
     def _install_downloaded_update(self, downloaded_path: Path) -> None:
         if not can_install_downloaded_update():
@@ -1002,22 +1023,23 @@ class MainWindow(QMainWindow):
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Update Install Failed", str(exc))
             return
-        self.statusBar().showMessage("Installing app update")
+        self._say("Installing app update")
+        self._may_close = True
         QApplication.quit()
 
     def _show_update_check_failure(self, traceback_text: str) -> None:
         if self._closing:
             return
         if self._manual_update_check:
-            QMessageBox.critical(self, "Update Check Failed", traceback_text)
+            show_trouble(self, "Update Check Failed", traceback_text)
 
     def _show_update_download_failure(self, traceback_text: str) -> None:
         if self._closing:
             return
         if "App update download cancelled" in traceback_text:
-            self.statusBar().showMessage("App update download cancelled")
+            self._say("App update download cancelled")
             return
-        QMessageBox.critical(self, "Update Download Failed", traceback_text)
+        show_trouble(self, "Update Download Failed", traceback_text)
 
     def _on_update_check_finished(self) -> None:
         if self._update_check_thread is not None:
@@ -1124,7 +1146,7 @@ class MainWindow(QMainWindow):
     def _open_debug_simulation(self) -> None:
         if self._debug_data_thread is not None:
             return
-        self.statusBar().showMessage("Loading debug champion data")
+        self._say("Loading debug champion data")
         self._debug_data_thread, self._debug_data_worker = start_debug_data_worker(
             self._settings.model_copy(deep=True)
         )
@@ -1153,7 +1175,7 @@ class MainWindow(QMainWindow):
     def _show_debug_data_failure(self, traceback_text: str) -> None:
         if self._closing:
             return
-        QMessageBox.critical(self, "Debug data unavailable", traceback_text)
+        show_trouble(self, "Debug data unavailable", traceback_text)
 
     def _on_debug_data_finished(self) -> None:
         if self._debug_data_thread is not None:
@@ -1171,7 +1193,7 @@ class MainWindow(QMainWindow):
         self._show_match_tab()
         if self._worker is not None:
             self._worker.stop()
-        self.statusBar().showMessage("Starting debug simulation")
+        self._say("Starting debug simulation")
         (
             self._debug_simulation_thread,
             self._debug_simulation_worker,
@@ -1195,7 +1217,7 @@ class MainWindow(QMainWindow):
         self._stop_debug_action.setEnabled(False)
         if self._closing:
             return
-        QMessageBox.critical(self, "Debug simulation failed", traceback_text)
+        show_trouble(self, "Debug simulation failed", traceback_text)
 
     def _on_debug_simulation_finished(self) -> None:
         if self._debug_simulation_thread is not None:
@@ -1208,14 +1230,42 @@ class MainWindow(QMainWindow):
     def _stop_debug_simulation(self) -> None:
         self._debug_simulation_active = False
         self._stop_debug_action.setEnabled(False)
-        self.statusBar().showMessage("Debug simulation stopped")
+        self._say("Debug simulation stopped")
         if self._worker is None:
             self._start_worker()
         else:
             self._restart_after_stop = True
 
     # ── shutdown ───────────────────────────────────────────────────────────
+    def come_to_front(self) -> None:
+        """LCA was started a second time."""
+        self.show()
+        self._raise_window(self)
+
+    def _allow_close(self, *_args: object) -> None:
+        self._may_close = True
+
+    def confirm_close(self, channel: str) -> bool:
+        """Replaced in tests."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Close LeagueCastAssist?")
+        box.setText(
+            f"Close LCA?\n\nThis gives back your claim on {channel}. A stream that is running "
+            "keeps running."
+        )
+        close = box.addButton("Close", QMessageBox.ButtonRole.AcceptRole)
+        stay = box.addButton("Stay", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(stay)
+        box.setEscapeButton(stay)
+        box.exec()
+        return box.clickedButton() is close
+
     def closeEvent(self, event) -> None:  # noqa: ANN001, N802
+        claims = self._control_page.claim_session
+        if not self._closing and not self._may_close and claims.live and claims.claim:
+            if not self.confirm_close(str(claims.claim.get("channel"))):
+                event.ignore()
+                return
         if self._closing:
             if self._has_running_thread():
                 event.ignore()
@@ -1230,7 +1280,7 @@ class MainWindow(QMainWindow):
         if running_threads:
             for thread in running_threads:
                 thread.finished.connect(self.close)
-            self.statusBar().showMessage("Stopping background work")
+            self._say("Stopping background work")
             event.ignore()
             return
 
@@ -1265,6 +1315,7 @@ class MainWindow(QMainWindow):
                 self._update_check_thread,
                 self._update_download_thread,
                 self._release_notes_thread,
+                self._media_thread,
                 # Waited for: a refresh cut short would lose the new refresh token.
                 self._hub.worker,
                 self._control_page.worker,
@@ -1295,5 +1346,7 @@ class MainWindow(QMainWindow):
             self._update_download_worker.cancel()
         if self._release_notes_worker is not None:
             self._release_notes_worker.cancel()
+        if self._media_worker is not None:
+            self._media_worker.cancel()
         if self._worker is not None:
             self._worker.stop()

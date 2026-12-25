@@ -12,6 +12,7 @@ An empty ``base_url`` keeps the whole feature inert: no network calls.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import shutil
 from collections.abc import Callable
@@ -23,6 +24,7 @@ import httpx
 from league_cast_assist.config import CatalogSettings
 from league_cast_assist.hub.errors import NOT_SIGNED_IN, HubError
 from league_cast_assist.music.models import MediaManifest, MediaTrack
+from league_cast_assist.net import options
 
 LOGGER = logging.getLogger(__name__)
 
@@ -32,6 +34,7 @@ TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
 AUDIO_SUFFIXES = {".mp3", ".wav", ".ogg", ".flac", ".m4a"}
 ARTWORK_SUFFIXES = {".jpg", ".jpeg", ".png"}
 ORPHAN_DIR = "_orphaned"
+SYNCED_FILE = ".synced.json"  # what the last sync put there
 
 ProgressCallback = Callable[[str, int, int], None]
 CancelCallback = Callable[[], bool]
@@ -145,7 +148,9 @@ class MediaCatalog:
         """Cheap probe used by the settings dialog before a sync."""
         url = self.health_url()
         try:
-            async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+            async with httpx.AsyncClient(
+                **options(timeout=TIMEOUT, follow_redirects=True)
+            ) as client:
                 response = await client.get(url)
                 response.raise_for_status()
                 return response.json()
@@ -158,7 +163,9 @@ class MediaCatalog:
     async def fetch_manifest(self) -> MediaManifest:
         url = self.manifest_url()
         try:
-            async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+            async with httpx.AsyncClient(
+                **options(timeout=TIMEOUT, follow_redirects=True)
+            ) as client:
                 response = await client.get(url, headers=self._headers())
                 response.raise_for_status()
                 payload = response.json()
@@ -200,6 +207,8 @@ class MediaCatalog:
         prune_orphans: bool = True,
     ) -> SyncReport:
         manifest = await self.fetch_manifest()
+        if not manifest.tracks:
+            raise CatalogError("The media server listed no music, so nothing was changed.")
         report = SyncReport()
 
         jobs: list[tuple[str, str | None, int | None]] = []
@@ -223,7 +232,7 @@ class MediaCatalog:
                 continue
             try:
                 written = await self._download(relative, target, progress, label,
-                                               index, total_files, cancel)
+                                               index, total_files, cancel, sha, size)
                 report.downloaded += 1
                 report.bytes_downloaded += written
             except CatalogError:
@@ -245,7 +254,8 @@ class MediaCatalog:
     ) -> list[str]:
         """Move local files the server no longer lists into ``_orphaned/``.
 
-        Nothing is deleted: the bytes stay on disk, one folder over, and the
+        Only files that an earlier sync listed: what the user put there stays. Nothing is
+        deleted: the bytes stay on disk, one folder over, and the
         library rows are disabled by the caller so the picker stops offering
         them. That makes "track removed on the server" safe and reversible.
         """
@@ -259,6 +269,11 @@ class MediaCatalog:
         media_root = self._media_root
         if not media_root.is_dir():
             return orphaned
+        record = media_root / SYNCED_FILE
+        try:
+            synced = set(json.loads(record.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError):
+            synced = set()
 
         for path in sorted(media_root.rglob("*")):
             if not path.is_file():
@@ -268,7 +283,7 @@ class MediaCatalog:
                 continue
             if path.suffix.lower() not in AUDIO_SUFFIXES | ARTWORK_SUFFIXES:
                 continue
-            if relative in expected:
+            if relative in expected or relative not in synced:
                 continue
             destination = media_root / ORPHAN_DIR / relative
             try:
@@ -282,6 +297,10 @@ class MediaCatalog:
             if progress is not None:
                 progress(f"Quarantined {Path(relative).name}", 0, 0)
 
+        try:
+            record.write_text(json.dumps(sorted(expected)), encoding="utf-8")
+        except OSError:
+            LOGGER.warning("Could not remember what was synced", exc_info=True)
         return orphaned
 
     async def _download(
@@ -293,12 +312,16 @@ class MediaCatalog:
         index: int,
         total: int,
         cancel: CancelCallback | None,
+        sha: str | None = None,
+        size: int | None = None,
     ) -> int:
         target.parent.mkdir(parents=True, exist_ok=True)
         temp = target.with_name(target.name + ".part")
         written = 0
         try:
-            async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+            async with httpx.AsyncClient(
+                **options(timeout=TIMEOUT, follow_redirects=True)
+            ) as client:
                 async with client.stream(
                     "GET", self.media_url(relative), headers=self._headers()
                 ) as response:
@@ -322,6 +345,8 @@ class MediaCatalog:
                                 total,
                                 written,
                             )
+            if not self._file_matches(temp, sha, size):
+                raise ValueError("the file arrived damaged")
             temp.replace(target)
             return written
         except BaseException:

@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QWidget
 
 from league_cast_assist.ui.now_playing_window import NowPlayingWindow
+
+pytestmark = pytest.mark.usefixtures("qapp")
 
 
 def test_window_title_is_stable_for_obs_sources(tmp_path: Path) -> None:

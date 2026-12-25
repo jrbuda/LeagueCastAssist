@@ -265,25 +265,28 @@ class ManifestStore:
         self.reload()
 
     def reload(self) -> None:
+        # An empty list would make every LCA put its music away, so the last good one stays.
         try:
             raw = self._path.read_bytes()
             data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError("the manifest is not an object")
         except FileNotFoundError:
             LOGGER.warning("manifest missing: %s", self._path)
-            raw, data = b"{}", {}
+            return
         except (OSError, ValueError):
             LOGGER.exception("manifest unreadable: %s", self._path)
-            raw, data = b"{}", {}
+            return
 
         with self._lock:
             self._raw = raw
             self._data = data
             self._etag = '"' + hashlib.sha256(raw).hexdigest()[:32] + '"'
-        tracks = data.get("tracks", []) if isinstance(data, dict) else []
+        tracks = data.get("tracks", [])
         LOGGER.info(
             "manifest loaded: %d tracks, version=%s, etag=%s",
             len(tracks),
-            data.get("library_version") if isinstance(data, dict) else "?",
+            data.get("library_version"),
             self._etag,
         )
 
@@ -318,6 +321,10 @@ class IpLimiter:
     def allow_request(self, ip: str) -> bool:
         now = time.monotonic()
         with self._lock:
+            if len(self._hits) > 5000:  # addresses that have not come back
+                self._hits = {
+                    k: v for k, v in self._hits.items() if now - v[-1] <= self.WINDOW_SECONDS
+                }
             hits = self._hits.setdefault(ip, deque())
             while hits and now - hits[0] > self.WINDOW_SECONDS:
                 hits.popleft()
@@ -352,9 +359,10 @@ app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024  # we never accept uploads
 
 
 def client_ip() -> str:
+    # Apache adds the real address at the end; what stands before it the client made up.
     forwarded = request.headers.get("X-Forwarded-For", "")
     if forwarded:
-        return forwarded.split(",")[0].strip()
+        return forwarded.split(",")[-1].strip()
     return request.remote_addr or "unknown"
 
 
@@ -440,6 +448,8 @@ def manifest() -> Response:
     denied = guard(require_token=True)
     if denied is not None:
         return denied
+    if not MANIFEST.payload():
+        return refused(503, "no_manifest", "The music list is not available right now.")
     if request.headers.get("If-None-Match") == MANIFEST.etag:
         return Response(status=304, headers={"ETag": MANIFEST.etag})
     return Response(
@@ -447,7 +457,7 @@ def manifest() -> Response:
         mimetype="application/json",
         headers={
             "ETag": MANIFEST.etag,
-            "Cache-Control": "no-cache",
+            "Cache-Control": "private, no-cache",
             "X-LCA-Token-Id": request.environ.get("lca.token_id", ""),
         },
     )
@@ -475,6 +485,7 @@ def media(relative: str) -> Response:
         return jsonify({"error": "busy", "detail": "Too many simultaneous downloads."}), 403
 
     started = time.monotonic()
+    sending = False
     try:
         target = safe_media_path(relative)
         if target is None:
@@ -490,7 +501,10 @@ def media(relative: str) -> Response:
             last_modified=target.stat().st_mtime,
             max_age=31536000,
         )
-        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+        # The file goes out after this function: the slot is taken until then.
+        response.call_on_close(lambda: LIMITER.release_slot(ip))
+        sending = True
         LOGGER.info(
             "media ip=%s token=%s path=%s bytes=%s ms=%d",
             ip,
@@ -501,7 +515,8 @@ def media(relative: str) -> Response:
         )
         return response
     finally:
-        LIMITER.release_slot(ip)
+        if not sending:
+            LIMITER.release_slot(ip)
 
 
 @app.errorhandler(404)

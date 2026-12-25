@@ -244,6 +244,9 @@ def test_sync_quarantines_files_the_server_no_longer_lists(
     (media_root / "artwork").mkdir(parents=True)
     stale_track = media_root / "music" / "Retired.mp3"
     stale_track.write_bytes(b"old-track")
+    own_track = media_root / "music" / "Mine.mp3"
+    own_track.write_bytes(b"put here by hand")
+    (media_root / ".synced.json").write_text('["music/Retired.mp3"]', encoding="utf-8")
     keep = media_root / "music" / "Keep.txt"
     keep.write_text("not media", encoding="utf-8")
 
@@ -253,6 +256,7 @@ def test_sync_quarantines_files_the_server_no_longer_lists(
     assert "music/Retired.mp3" in report.orphaned
     assert not stale_track.exists()
     assert (media_root / "_orphaned" / "music" / "Retired.mp3").read_bytes() == b"old-track"
+    assert own_track.exists() and report.orphaned == ["music/Retired.mp3"]
     # Files that are not media are left alone.
     assert keep.exists()
     # The synced track is still there.

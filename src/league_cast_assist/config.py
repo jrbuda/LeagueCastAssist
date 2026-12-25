@@ -192,6 +192,18 @@ def settings_path() -> Path:
     return config_dir() / "settings.json"
 
 
+def can_save() -> bool:
+    """Whether LCA may write where it stands. It may not in Program Files."""
+    probe = config_dir() / ".lca-write-test"
+    try:
+        config_dir().mkdir(parents=True, exist_ok=True)
+        probe.write_text("", encoding="utf-8")
+        probe.unlink()
+    except OSError:
+        return False
+    return True
+
+
 def load_settings() -> AppSettings:
     path = settings_path()
     if not path.exists():

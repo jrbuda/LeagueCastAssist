@@ -98,6 +98,35 @@ QPushButton:disabled {
     color: #6b7280;
     border-color: #2d3440;
 }
+QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled, QGroupBox:disabled {
+    color: #6b7280;
+}
+/* Drawn here, because the styles of Windows 10 and 11 hardly show them on dark. */
+QCheckBox::indicator, QRadioButton::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #6b7890;
+    background: #0d1016;
+}
+QCheckBox::indicator {
+    border-radius: 3px;
+}
+QRadioButton::indicator {
+    border-radius: 8px;
+}
+QCheckBox::indicator:hover, QRadioButton::indicator:hover {
+    border-color: #a9c4f5;
+}
+QCheckBox::indicator:checked, QRadioButton::indicator:checked {
+    border: 4px solid #4c8dff;
+    width: 8px;
+    height: 8px;
+    background: #ffffff;
+}
+QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {
+    border-color: #343d4c;
+    background: #171b24;
+}
 QToolTip {
     background: #232a35;
     color: #e6eaf2;

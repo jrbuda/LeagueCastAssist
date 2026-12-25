@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -53,6 +53,9 @@ IDLE_RELEASED = (
 )
 
 
+RETRY_MS = 10_000  # while the hub cannot be reached
+PER_CHANNEL = ("overlay", "autostream")
+
 NODE = "pov-node"
 NODES_NEEDED = {"autostream": 1, "threeview": 3}  # contract §5.2
 NEEDS = {  # the permission that a claim asks for (contract §6.1)
@@ -87,6 +90,12 @@ def kind_of(resource: str) -> str:
     return resource.split(":", 1)[0]
 
 
+def on_channel(resource: str, channel: str) -> str:
+    """The same thing for another channel."""
+    kind = kind_of(resource)
+    return f"{kind}:{channel}" if kind in PER_CHANNEL else resource
+
+
 def rival(resource: str) -> str | None:
     """AutoStream and the three-lane view never run together (contract §5.2)."""
     return {"autostream": "threeview", "threeview": "autostream"}.get(kind_of(resource))
@@ -115,6 +124,8 @@ def conflict_text(error: HubError) -> str:
 
 class ControlPage(QWidget):
     """Sub-tabs added by later pages go into ``tabs``; they use ``claim_session``."""
+
+    page_title = "Control"
 
     _claim_changed = Signal()
     _doc_arrived = Signal(object)
@@ -159,6 +170,14 @@ class ControlPage(QWidget):
         self._power.setTextFormat(Qt.TextFormat.PlainText)
         self._power.setWordWrap(True)
         layout.addWidget(self._power)
+        self._banner = QLabel()  # the same: a lost claim stops what every tab does
+        self._banner.setTextFormat(Qt.TextFormat.PlainText)
+        self._banner.setWordWrap(True)
+        layout.addWidget(self._banner)
+        self._retry = QTimer(self)
+        self._retry.setSingleShot(True)
+        self._retry.setInterval(RETRY_MS)
+        self._retry.timeout.connect(self._try_hub_again)
         self._hub_ahead = 0.0  # the hub's clock minus this computer's
         self.still_here = StillHereDialog(self)
         self.still_here.now = lambda: time.time() + self._hub_ahead
@@ -205,17 +224,15 @@ class ControlPage(QWidget):
         self._sign_in = QPushButton("Sign in with Discord")
         self._sign_in.clicked.connect(self._sign_in_clicked)
         out_layout.addWidget(self._sign_in, 0, Qt.AlignmentFlag.AlignCenter)
+        self._sign_in_note = muted()
+        self._sign_in_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        out_layout.addWidget(self._sign_in_note)
         out_layout.addStretch(2)
         self._stack.addWidget(signed_out)
 
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setSpacing(8)
-        self._banner = QLabel()
-        self._banner.setTextFormat(Qt.TextFormat.PlainText)
-        self._banner.setWordWrap(True)
-        layout.addWidget(self._banner)
-
         layout.addWidget(
             muted(
                 "Tick what you need for this stream and press Claim. It is then yours, and "
@@ -225,7 +242,8 @@ class ControlPage(QWidget):
         form = QFormLayout()
         self._channel = QComboBox()
         self._channel.setToolTip("The channel you are producing. Release first to change it.")
-        self._channel.currentIndexChanged.connect(lambda _i: self._render_resources())
+        self._channel.setPlaceholderText("Choose a channel")
+        self._channel.currentIndexChanged.connect(lambda _i: self._channel_changed())
         form.addRow("Twitch channel", self._channel)
         layout.addLayout(form)
 
@@ -277,6 +295,15 @@ class ControlPage(QWidget):
         layout.addWidget(self._note)
         layout.addStretch(1)
         self._stack.addWidget(page)
+
+        waiting = QWidget()
+        wait_layout = QVBoxLayout(waiting)
+        wait_layout.addStretch(1)
+        self._waiting = muted()
+        self._waiting.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        wait_layout.addWidget(self._waiting)
+        wait_layout.addStretch(2)
+        self._stack.addWidget(waiting)
         return self._stack
 
     # ── outside events ─────────────────────────────────────────────────────
@@ -293,6 +320,7 @@ class ControlPage(QWidget):
     def shutdown(self) -> None:
         """App exit: give the claim up, waiting at most 3 s (contract §6.6)."""
         self.still_here.ask(None)
+        self._retry.stop()
         self._watcher.stop()
         self._publisher.close()
         self.claim_session.release_within(3)
@@ -301,7 +329,23 @@ class ControlPage(QWidget):
     def _on_hub_changed(self) -> None:
         client = self._hub.client
         signed_in = client.signed_in
-        self._stack.setCurrentIndex(1 if signed_in else 0)
+        # Remembered from last time, but the hub has not confirmed it yet.
+        unconfirmed = signed_in and client.user is None
+        self._stack.setCurrentIndex(2 if unconfirmed else 1 if signed_in else 0)
+        self._waiting.setText(
+            f"{self._hub.error} Trying again by itself.\n"
+            "Check your internet connection if this stays."
+            if self._hub.error
+            else "Connecting to the hub…"
+        )
+        if self._active and unconfirmed and not self._hub.busy:
+            if not self._retry.isActive():
+                self._retry.start()
+        else:
+            self._retry.stop()
+        self._sign_in_note.setText(
+            "Finish signing in in your browser…" if self._hub.signing_in else self._hub.error
+        )
         self._sign_in.setText("Cancel" if self._hub.signing_in else "Sign in with Discord")
         self._sign_in.setEnabled(self._hub.signing_in or not self._hub.busy)
 
@@ -337,6 +381,16 @@ class ControlPage(QWidget):
                 self._run(self._load_channels)
         elif not signed_in or not self._active:
             self._watcher.stop()
+        self._render()
+
+    def _try_hub_again(self) -> None:
+        if self._hub.client.signed_in and self._hub.client.user is None:
+            self._hub.resume()
+
+    def _channel_changed(self) -> None:
+        """What was ticked for the old channel is meant for the new one."""
+        channel = self._channel.currentText()
+        self._ticked = {on_channel(r, channel) for r in self._ticked}
         self._render()
 
     def _on_sub_tab(self, index: int) -> None:
@@ -447,21 +501,24 @@ class ControlPage(QWidget):
 
     def _set_channels(self, channels: list[str]) -> None:
         self._channels = channels
+        before = self._channel.currentText()
         self._channel.blockSignals(True)
         self._channel.clear()
         self._channel.addItems(channels)
+        # Not chosen for the user: with one click too few they would be on the main channel.
+        self._channel.setCurrentIndex(
+            0 if len(channels) == 1 else channels.index(before) if before in channels else -1
+        )
         held = self.claim_session.claim
         if held is not None and held.get("channel") in channels:
             self._channel.setCurrentText(held["channel"])
         self._channel.blockSignals(False)
+        self._ticked = {on_channel(r, self._channel.currentText()) for r in self._ticked}
 
     # ── drawing ────────────────────────────────────────────────────────────
     def _resource_ids(self) -> list[str]:
         channel = self._channel.currentText()
-        ids = ["voicebots"]
-        if channel:
-            ids += [f"overlay:{channel}", f"autostream:{channel}"]
-        ids.append("threeview")
+        ids = ["voicebots", f"overlay:{channel}", f"autostream:{channel}", "threeview"]
         entries = (self._doc or {}).get("resources", [])
         ids += [e["id"] for e in entries if str(e.get("id", "")).startswith("pov-node:")]
         return ids
@@ -472,18 +529,36 @@ class ControlPage(QWidget):
         busy = self._call is not None
 
         if session.state == RENEW_FAILING:
-            self._banner.setText("Connection to the hub lost, retrying")
+            self._banner.setText(
+                "Connection to the hub lost, trying again. You keep your claim for up to "
+                "90 seconds."
+            )
             self._banner.setStyleSheet(YELLOW)
         elif session.state == ENDED:
             idle = "(idle)" in session.end_reason  # the claim was only the nodes
+            reason = session.end_reason.rstrip(".")
             self._banner.setText(
-                IDLE_RELEASED if idle else f"Your claim ended: {session.end_reason}"
+                IDLE_RELEASED
+                if idle
+                else f"Your claim ended: {reason}. Open the Claim tab and press Claim to take "
+                "it again."
             )
             self._banner.setStyleSheet(YELLOW if idle else RED)
         elif session.idle_released:
             self._banner.setText(IDLE_RELEASED)
             self._banner.setStyleSheet(YELLOW)
-        self._banner.setVisible(session.state in (RENEW_FAILING, ENDED) or session.idle_released)
+        elif session.taken:
+            names = ", ".join(resource_label(r) for r in session.taken)
+            self._banner.setText(
+                f"You may no longer use {names}, so it was given back. Ask an admin if that is "
+                "wrong."
+            )
+            self._banner.setStyleSheet(YELLOW)
+        self._banner.setVisible(
+            session.state in (RENEW_FAILING, ENDED)
+            or session.idle_released
+            or bool(session.taken)
+        )
         self.still_here.ask(session.answer_by)
         for button in (self.still_here.yes, self.still_here.no):
             button.setEnabled(not busy)
@@ -499,7 +574,10 @@ class ControlPage(QWidget):
         self._render_resources()
 
         self._claim.setVisible(not live)
-        self._claim.setEnabled(not busy and bool(self._ticked & set(self._resource_ids())))
+        chosen = bool(self._channel.currentText())
+        self._claim.setEnabled(
+            not busy and chosen and bool(self._ticked & set(self._resource_ids()))
+        )
         self._update.setVisible(live)
         changed = self._ticked != set(session.resources)
         self._update.setEnabled(not busy and changed)
@@ -512,8 +590,11 @@ class ControlPage(QWidget):
         self._next.setVisible(live)
         self._release.setVisible(live)
         self._release.setEnabled(not busy)
-        self._note.setText(self._message)
-        self._note.setVisible(bool(self._message))
+        note = self._message
+        if not note and not live and self._channels and not chosen:
+            note = "Choose the Twitch channel first."
+        self._note.setText(note)
+        self._note.setVisible(bool(note))
 
     def _render_resources(self) -> None:
         ids = self._resource_ids()
@@ -578,6 +659,17 @@ class ControlPage(QWidget):
             box.blockSignals(True)
             box.setChecked(rid in self._ticked and not blocked)
             box.blockSignals(False)
+        # Taken by somebody else after it was ticked: it would make the whole claim fail.
+        gone = {r for r in self._ticked if r in self._blocked}
+        gone -= set(self.claim_session.resources)
+        if gone:
+            self._ticked -= gone
+            if any(kind_of(r) in NODES_NEEDED for r in gone):
+                self._pick_nodes()
+            for rid, box in self._boxes.items():
+                box.blockSignals(True)
+                box.setChecked(rid in self._ticked)
+                box.blockSignals(False)
         text, todo = self._about_nodes(nodes)
         self._node_note.setText(text)
         self._node_note.setStyleSheet(TODO if todo else "color:#9aa4b2;")

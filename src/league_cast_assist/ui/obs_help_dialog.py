@@ -46,7 +46,7 @@ class ObsHelpDialog(QDialog):
 
         self._title("No picture?")
         layout.addWidget(
-            self._label("1.  Click Start view in LeagueCastAssist and wait half a minute.")
+            self._label("1.  Press Start picture in LeagueCastAssist and wait half a minute.")
         )
         layout.addWidget(
             self._label("2.  Click the source in OBS, then click Refresh below the big picture.")

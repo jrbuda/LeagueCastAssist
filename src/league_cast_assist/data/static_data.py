@@ -22,6 +22,7 @@ from league_cast_assist.data.ability_math import (
     tooltip_data_from_spell,
 )
 from league_cast_assist.data.asset_resolver import AssetResolver
+from league_cast_assist.net import options
 
 COMMUNITY_DRAGON_DATA_BASE = (
     "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1"
@@ -388,7 +389,7 @@ class StaticDataService:
 
     async def _fetch_live_version(self) -> str | None:
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(**options(timeout=10.0)) as client:
                 response = await client.get(_CDRAGON_METADATA_URL)
                 response.raise_for_status()
                 data = response.json()
@@ -484,7 +485,7 @@ class StaticDataService:
             self._report_progress("Downloading icons", completed[0], total)
 
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(**options(timeout=30.0)) as client:
                 await asyncio.gather(*[download_one(client, p) for p in to_download])
         finally:
             self._report_progress("", 0, 0)
@@ -505,7 +506,7 @@ class StaticDataService:
             return
 
         target.parent.mkdir(parents=True, exist_ok=True)
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(**options(timeout=30.0)) as client:
             response = await client.get(f"{self._data_base()}/{relative_path}")
             response.raise_for_status()
             validate_json_bytes(response.content)
@@ -520,7 +521,7 @@ class StaticDataService:
 
         target.parent.mkdir(parents=True, exist_ok=True)
         url = COMMUNITY_DRAGON_GAME_BASE.replace("/latest/", f"/{self._version}/")
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with httpx.AsyncClient(**options(timeout=60.0)) as client:
             response = await client.get(f"{url}/{relative_path}")
             response.raise_for_status()
             validate_json_bytes(response.content)
@@ -543,7 +544,7 @@ class StaticDataService:
                 f"{normalized_alias}/{normalized_alias}.bin.json"
             )
             try:
-                async with httpx.AsyncClient(timeout=30.0) as client:
+                async with httpx.AsyncClient(**options(timeout=30.0)) as client:
                     response = await client.get(url)
                     response.raise_for_status()
                     validate_json_bytes(response.content)
@@ -645,7 +646,7 @@ class StaticDataService:
                 + "/en_us/data/menu/en_us/lol.stringtable.json"
             )
             try:
-                async with httpx.AsyncClient(timeout=60.0) as client:
+                async with httpx.AsyncClient(**options(timeout=60.0)) as client:
                     response = await client.get(url)
                     response.raise_for_status()
                     validate_json_bytes(response.content)

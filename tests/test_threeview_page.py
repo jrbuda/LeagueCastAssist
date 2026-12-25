@@ -11,9 +11,10 @@ from typing import Any
 
 import httpx
 import pytest
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QEvent
+from PySide6.QtGui import QFocusEvent, QGuiApplication
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QApplication, QLabel
 from test_autostream import (  # noqa: F401
     CLAIM,
     FakePortal,
@@ -215,7 +216,7 @@ def test_a_partly_failed_friend_request(page, portal) -> None:  # noqa: ANN001
     look(page)
     assert page.cells[("node2", PYKE)].text() == "accepted"
     assert page.cells[("node1", PYKE)].text() == "not a friend"
-    assert page.cells[("node3", PYKE)].text() == "League does not answer"
+    assert page.cells[("node3", PYKE)].text() == "starting, or League does not answer"
     page.send.click()
     idle(page)
     sent = {b["node"]: b["names"] for _a, b in portal.controls()}
@@ -317,6 +318,10 @@ def test_the_view_starts_with_blue_top_mid_and_adc(attached, portal) -> None:  #
     assert clock["match_id"] == 77 and clock["game_time"] == 600.0 and clock["age_ms"] < 5000
     assert body == {"side": "blue", "players": dict(zip("123", BLUE, strict=True))}
     assert "node1: in time (+0.2 s)" in attached.view_status.text()
+    attached.confirm = lambda _text: False
+    attached.stop.click()
+    assert portal.controls()[-1][0] == "view_start"
+    attached.confirm = lambda _text: True
     attached.stop.click()
     idle(attached)
     assert portal.controls()[-1] == ("view_stop", {}) and attached.start.isEnabled()
@@ -377,7 +382,8 @@ def test_a_refused_change_shows_what_really_runs(running, portal) -> None:  # no
     ({}, {"sync": "behind", "offset": -7.4, "behind": 7.4},
      "The nodes are 7.4 s behind you. Hold your own view back by 7.4 s to match."),
     ({"clock": "wrong_game"}, {"sync": "wrong_game", "offset": None},
-     "The nodes are in a different match."),
+     "The nodes are in a different match. Open the same match on this PC, or press Leave "
+        "and join again."),
     ({"clock": "no_clock"}, {"sync": "no_clock", "offset": None},
      "LCA cannot read your game clock. Open the match on this PC to sync."),
     ({}, {"sync": "starting", "offset": None}, ""),
@@ -530,3 +536,20 @@ def test_the_control_tab_serves_obs_for_signed_in_producers_only(qapp, hub, ring
     page.shutdown()
     assert page.feed_server.port is None
     control.shutdown()
+
+
+def test_filling_the_list_asks_before_it_replaces_one(page) -> None:  # noqa: ANN001
+    page.on_match_state(game())
+    page.players.setPlainText("Somebody#ELSE")
+    page.confirm = lambda _text: False
+    page.fill.click()
+    assert page.players.toPlainText() == "Somebody#ELSE"
+    page.confirm = lambda _text: True
+    page.fill.click()
+    assert page.players.toPlainText() == f"{PYKE}\nTop Lane#NA1"
+
+
+def test_a_typed_list_is_kept_when_the_box_is_left(page, settings) -> None:  # noqa: ANN001
+    page.players.setPlainText("Somebody#ELSE")
+    QApplication.sendEvent(page.players, QFocusEvent(QEvent.Type.FocusOut))
+    assert settings.threeview.players == ["Somebody#ELSE"]

@@ -3,6 +3,7 @@ from __future__ import annotations
 import httpx
 
 from league_cast_assist.data.client_discovery import LcuConnectionInfo
+from league_cast_assist.data.live_client import ON_THIS_PC
 
 
 class LcuClient:
@@ -14,7 +15,7 @@ class LcuClient:
 
     async def get(self, path: str) -> dict | list | str | int | float | bool | None:
         timeout = httpx.Timeout(3.0, connect=0.75)
-        async with httpx.AsyncClient(verify=False, timeout=timeout) as client:
+        async with httpx.AsyncClient(**ON_THIS_PC, timeout=timeout) as client:
             response = await client.get(
                 f"{self._base_url}{path}",
                 auth=httpx.BasicAuth("riot", self._connection.password),

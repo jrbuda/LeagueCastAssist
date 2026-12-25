@@ -68,11 +68,14 @@ class HubClient:
         user_name: str | None = None,
         server: str | None = None,
         clock: Callable[[], float] = time.monotonic,
+        on_signed_out: Callable[[str], object] = lambda reason: None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._store = store
         self._http = http
         self._clock = clock
+        # Called, from any thread, when the hub ends the sign-in by itself.
+        self.on_signed_out = on_signed_out
         self._lock = threading.RLock()
         self._access_token: str | None = None
         self._access_until = 0.0
@@ -197,6 +200,9 @@ class HubClient:
         except HubError as exc:
             if exc.code in ("gate_refused", "token_invalid"):
                 self._forget()
+                if exc.code == "token_invalid":
+                    exc.detail = "You were signed out. Sign in again."
+                self.on_signed_out(exc.detail)
             raise
         self._adopt(response)
         return refused
@@ -269,7 +275,8 @@ class HubClient:
         try:
             response = self._http.request(method, f"{self._base_url}{path}", **kwargs)
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
-            LOGGER.warning("Hub call %s %s failed: %s", method, path, type(exc).__name__)
+            # The text names the cause: a certificate, a name not found, a timeout.
+            LOGGER.warning("Hub call %s %s failed: %s: %s", method, path, type(exc).__name__, exc)
             raise HubError(0, UNREACHABLE, "Could not reach the hub.") from None
         if response.is_success:
             return response

@@ -10,6 +10,7 @@ import httpx
 from league_cast_assist.hub.claims import ClaimSession
 from league_cast_assist.hub.client import HubClient
 from league_cast_assist.hub.errors import BAD_RESPONSE, UNREACHABLE, HubError
+from league_cast_assist.net import options
 
 SERVICE = "leaguestream"
 BASE_URL = "https://lca.budaslounge.com/producer"
@@ -31,7 +32,7 @@ class LeagueStreamClient:
         self._hub = hub
         self._claims = claims
         self._base_url = base_url.rstrip("/")
-        self._http = http or httpx.Client()
+        self._http = http or httpx.Client(**options())
 
     # ── reading (access token) ─────────────────────────────────────────────
     def state(self) -> dict[str, Any]:

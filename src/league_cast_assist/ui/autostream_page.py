@@ -72,17 +72,20 @@ def session_text(session: dict[str, Any], stream: dict[str, Any]) -> str:
     if session.get("active"):
         live = "LIVE on Twitch" if stream.get("live") else "not live on Twitch"
         step = str(session.get("step") or state).replace("_", " ")
+        doing = "" if step == "live" else f", {step}"
         scene = session.get("scene") or {}
         by_hand = " (chosen by hand)" if scene.get("by_hand") else ""
         text = (
-            f"{session.get('channel')}: {live}, {step}, map {session.get('map')} of "
-            f"{session.get('maps')}, scene {scene.get('current')}{by_hand}"
+            f"{session.get('channel')}: {live}. Game {session.get('map')} of "
+            f"{session.get('maps')}{doing}. Scene: {scene.get('current')}{by_hand}."
         )
         if stream.get("restarts"):
-            text += f", OBS restarted {stream['restarts']} times"
+            text += f" OBS was restarted {stream['restarts']} times."
     else:
         text = f"{session.get('channel')}: {state}"
-    text += f"\n{session.get('node')}, code {session.get('code')}"
+    text += f"\nNode: {session.get('node')}"
+    if session.get("code"):  # only for whoever may start one
+        text += f", tournament code {session['code']}"
     if session.get("last_error"):
         text += f"\nLast error: {session['last_error']}"
     return text
@@ -350,6 +353,20 @@ class AutoStreamPage(QWidget):
         answer = QMessageBox.question(self, "AutoStream", text)
         return answer == QMessageBox.StandardButton.Yes
 
+    def confirm_live(self, channel: str) -> bool:
+        """Replaced in tests."""
+        box = QMessageBox(self)
+        box.setWindowTitle("AutoStream")
+        box.setText(
+            f"Go live on twitch.tv/{channel} now?\n\nViewers see the Starting scene right away."
+        )
+        go = box.addButton("Go live", QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        return box.clickedButton() is go
+
     # ── when to ask ────────────────────────────────────────────────────────
     def showEvent(self, event) -> None:  # noqa: ANN001, N802
         super().showEvent(event)
@@ -457,7 +474,8 @@ class AutoStreamPage(QWidget):
         body = {"code": code, "node": self.node.currentText(), "maps": self.maps.value()}
         if title:
             body["title"] = title
-        self._control("solo_start", body)
+        if self.confirm_live(self._channel_name or ""):
+            self._control("solo_start", body)
 
     def _stop_clicked(self) -> None:
         if self.confirm(f"Stop the autostream on {self._channel_name}? Its Twitch stream ends."):
@@ -486,7 +504,12 @@ class AutoStreamPage(QWidget):
                 "To use this, tick AutoStream on the Claim tab first. "
                 "A node is picked for you."
             )
-        self.hint.setVisible(not allowed)
+        no_node = allowed and not any(
+            r.startswith("pov-node:") for r in self._claims.resources
+        )
+        if no_node:
+            self.hint.setText("To start, tick a node on the Claim tab and press Save changes.")
+        self.hint.setVisible(not allowed or no_node)
         text = "\n".join(dict.fromkeys(e for e in self._errors.values() if e))
         self.error.setText(text)
         self.error.setVisible(bool(text))
