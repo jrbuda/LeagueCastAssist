@@ -300,12 +300,16 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
                         "api": API_VERSION,
                         "room": room.code,
                         "producer": name,
+                        "features": ["match"],
                     }
                 )
                 # The producer page still needs the initial drawing snapshot;
                 # history and presence follow so the message panel starts warm.
                 await socket.send_str(room.payload())
                 await socket.send_str(room.history_payload())
+                match = room.match_payload()
+                if match is not None:
+                    await socket.send_str(match)
                 LOGGER.info("room %s: producer connected: %s", room.code, name)
                 await room.broadcast_presence()
 
@@ -335,6 +339,9 @@ def create_app(pages_dir: Path | None = None) -> web.Application:
                 if role == "control":
                     if data.get("type") == "chat":
                         error = await room.handle_chat(data, name, "control", socket)
+                    elif data.get("type") == "match":
+                        await room.handle_match(data, name)
+                        continue
                     elif data.get("type") != "control":
                         continue
                     else:

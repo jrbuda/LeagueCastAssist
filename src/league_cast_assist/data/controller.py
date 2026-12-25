@@ -15,6 +15,7 @@ from league_cast_assist.data.client_discovery import ClientDiscovery, LcuConnect
 from league_cast_assist.data.lcu_client import LcuClient
 from league_cast_assist.data.live_client import LiveClient
 from league_cast_assist.data.match_state import MatchStateReducer
+from league_cast_assist.data.room_match import RoomMatch, SharedMatch
 from league_cast_assist.data.static_data import StaticDataService
 from league_cast_assist.data.tooltip_formatter import TooltipFormatter
 from league_cast_assist.models import MatchState
@@ -30,6 +31,8 @@ LiveDataCallback = Callable[[dict[str, Any]], None]
 LIVE_DATA_GAP_SECONDS = 3.0
 # Without the League client and without a game for this long, the game is over.
 NOTHING_RUNS_AFTER_SECONDS = 20.0
+# One missed answer of the caster's own game must not swap it for the producer's.
+OWN_GAME_GONE_SECONDS = 10.0
 
 
 @dataclass
@@ -49,12 +52,15 @@ class AppController:
         status_callback: StatusCallback,
         patch_update_callback: PatchUpdateCallback | None = None,
         live_data_callback: LiveDataCallback | None = None,
+        room_match: RoomMatch | None = None,
     ) -> None:
         self._settings = settings
         self._state_callback = state_callback
         self._status_callback = status_callback
         self._patch_update_callback = patch_update_callback
         self._live_data_callback = live_data_callback
+        self._room_match = room_match
+        self._shown: SharedMatch | None = None  # the producer's match that is on screen
         self._client_discovery = ClientDiscovery()
         self._live_client = LiveClient()
         self._asset_resolver = AssetResolver(
@@ -148,14 +154,18 @@ class AppController:
         if self._should_poll_lcu():
             await self._poll_lcu(result)
         await self._poll_live_client(result)
-        if result.lcu_connected or result.live_connected or self._lcu_client is not None:
+        await self._take_room_match(result)
+        connected = result.lcu_connected or result.live_connected or self._shown is not None
+        if connected or self._lcu_client is not None:
             self._last_connected = monotonic()
         elif monotonic() - self._last_connected >= NOTHING_RUNS_AFTER_SECONDS:
             self._has_live_state = False
             self._reducer.nothing_runs()
 
         state = self._apply_overrides(self._reducer.state)
-        if self._has_live_state and not result.live_connected:
+        if self._shown is not None:
+            pass
+        elif self._has_live_state and not result.live_connected:
             state.status = result.status or (
                 "Live Client Data API connection lost; showing last known data"
             )
@@ -268,6 +278,27 @@ class AppController:
                 await self._reducer.apply_live_client_data(payload)
             except Exception:
                 LOGGER.exception("Error applying live client data payload")
+
+    async def _take_room_match(self, result: PollResult) -> None:
+        shared = self._room_match.to_show() if self._room_match is not None else None
+        if result.live_connected:
+            self._shown = None
+            return
+        own_game = self._has_live_state and (
+            monotonic() - self._live_data_at < OWN_GAME_GONE_SECONDS
+        )
+        if shared is None or own_game:
+            if self._shown is not None:
+                self._shown = None
+                self._last_lcu_poll = 0.0  # ask what League does now
+                self._reducer.nothing_runs()
+            return
+        self._has_live_state = False
+        repeated, self._shown = shared is self._shown, shared
+        try:
+            await self._reducer.apply_room_match(shared.data, shared.teams, repeated)
+        except Exception:
+            LOGGER.exception("Error applying the producer's match")
 
     def _get_lcu_client(self) -> LcuClient | None:
         connection = self._client_discovery.read_lcu_connection()

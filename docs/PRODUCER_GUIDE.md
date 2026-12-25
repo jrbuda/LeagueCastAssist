@@ -45,6 +45,21 @@ minutes, so **claim early**. A yellow bar at the bottom says *Starting up* until
 After an hour without a game or a stream, LCA asks whether you still use the nodes. Without an answer
 within five minutes only the nodes are released; the rest of your claim stays.
 
+## Share the match with your casters
+
+Casters can follow the match in LCA without spectating it.
+
+1. **You:** in **Telestrator** → *I'm producing*, press **Generate a code**, then **Join room**. Send the code
+   to your casters. **Share the match with this room** is already ticked.
+2. **You:** spectate the match as always. The line next to the tick says when casters see it.
+3. **Casters:** type the code in **Telestrator** and press **Join room**. The match fills their **Match** tab.
+   If a kill shows there before they see it on your stream, they raise **Show it … s later** at the bottom.
+
+**A caster who spectates too** sees their own game. **Sync clock with producer**, at the bottom of the Match
+tab, moves their game to the moment yours shows. It needs a League setting
+(`EnableReplayApi` in League's `game.cfg`). LCA asks once, when it opens, whether it may switch that on; the
+answer can be changed in Settings → Interface. A spectator game that was already open has to be opened again. LCA never moves your own game, and shares nothing while you play in the match yourself.
+
 ## VoiceBots
 
 Each team has its own bots. They listen to the team's voice channel and play it in the casters' channel.

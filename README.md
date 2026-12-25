@@ -7,7 +7,8 @@ Which tabs you see depends on your role, caster or producer:
 - **Match**: the team-vs-team champion, ability, item and item-value view.
 - **Music**: the break-music producer, with weighted no-repeat playback, an OBS "Now Playing" window and a
   one-tap library.
-- **Telestrator**: drawing on the picture, shared between casters.
+- **Telestrator**: drawing on the picture, shared between casters. The producer's match goes to the casters'
+  Match tab through the same room, so they do not have to spectate.
 - **Control**: for producers, after signing in with Discord. Claim a Twitch channel and run the VoiceBots,
   the viewer overlay, autostreams, the three-lane view and the nodes. See the [producer guide](docs/PRODUCER_GUIDE.md).
 

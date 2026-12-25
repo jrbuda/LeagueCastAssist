@@ -92,6 +92,11 @@ class TelestratorSettings(BaseModel):
     room_code: str = ""
     # Optional: whoever opens the room sets it, everyone else must match.
     room_password: str = ""
+    # The code this LCA made: whoever made the room is its producer.
+    own_room_code: str = ""
+    share_match: bool = True
+    # For casters: show the producer's match this much later.
+    match_delay_seconds: int = Field(default=0, ge=0, le=120)
     # Legacy single-room key, migrated into room_code on load.
     room_key: str = ""
     # Public address used to build the OBS/overlay links; empty means loopback.
@@ -158,6 +163,8 @@ class AppSettings(BaseModel):
     hub: HubSettings = Field(default_factory=HubSettings)
     threeview: ThreeViewSettings = Field(default_factory=ThreeViewSettings)
     first_launch_complete: bool = False
+    # May LCA keep League's playback control switched on? None until asked.
+    league_playback: bool | None = None
     last_seen_version: str = ""
     player_name_overrides: dict[str, str] = Field(default_factory=dict)
     team_name_overrides: dict[Literal["blue", "red"], str] = Field(default_factory=dict)

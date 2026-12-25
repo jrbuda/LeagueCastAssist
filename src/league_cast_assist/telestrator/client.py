@@ -353,6 +353,7 @@ class ControlLink:
         on_snapshot: Callable[[dict[str, Any]], None] | None = None,
         on_status: Callable[[bool], None] | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        on_match: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.room = normalise_room(room) or room
         self._server_url = server_url
@@ -375,6 +376,10 @@ class ControlLink:
         self._on_snapshot = on_snapshot
         self._on_status = on_status
         self._on_event = on_event
+        # Called in this link's thread, because the clock in it must not wait for the UI.
+        self._on_match = on_match
+        # False with a room server from before match data could be shared.
+        self.shares_match = False
 
         self._stop = threading.Event()
         self._stop_async: asyncio.Event | None = None
@@ -428,6 +433,15 @@ class ControlLink:
         asyncio.run_coroutine_threadsafe(socket.send_str(message), loop)
         return True
 
+    def send_match(self, message: dict[str, Any]) -> bool:
+        """Share the match with the room; ``False`` when that is not possible now."""
+        loop, socket = self._loop, self._socket
+        if loop is None or socket is None or not self.connected or not self.shares_match:
+            return False
+        text = json.dumps({**message, "type": "match"}, separators=(",", ":"))
+        asyncio.run_coroutine_threadsafe(socket.send_str(text), loop)
+        return True
+
     def _event(self, data: dict[str, Any]) -> None:
         if self._on_event is not None:
             self._on_event(data)
@@ -467,7 +481,12 @@ class ControlLink:
                                 continue
 
                             kind = data.get("type")
+                            if kind == "match":
+                                if self._on_match is not None:
+                                    self._on_match(data)
+                                continue
                             if kind == "hello":
+                                self.shares_match = "match" in (data.get("features") or [])
                                 self.assigned_name = str(
                                     data.get("producer") or self.assigned_name
                                 )

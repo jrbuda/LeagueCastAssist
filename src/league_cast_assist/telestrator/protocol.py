@@ -57,6 +57,12 @@ ROOMS_TRIED_SECONDS = 600.0
 MAX_MESSAGES_PER_SECOND = 120
 MAX_PASSWORD_LENGTH = 64
 
+# The producer's match data, for casters who do not spectate the game themselves.
+MATCH_MIN_SECONDS = 0.5  # sent more often than this, it is dropped
+MATCH_STALE_SECONDS = 15.0  # after this long without news, somebody else may share
+MAX_MATCH_VALUES = 20_000
+MAX_MATCH_TEXT = 200
+
 NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")
 COLOUR_RE = re.compile(r"#[0-9a-fA-F]{6}")
 ROOM_RE = re.compile(r"[a-z0-9_-]{3,32}")
@@ -204,3 +210,72 @@ def new_layer() -> dict[str, Any]:
         "visible": True,
         "generation": 0,
     }
+
+
+def clean_match(value: Any) -> dict[str, Any] | None:
+    """The game client's data as another person sent it, or ``None`` if it is not that.
+
+    It ends up in the labels of somebody else's app, where ``<`` could start a picture
+    from a foreign address. So text loses its angle brackets, and everything has a limit.
+    """
+    if not isinstance(value, dict):
+        return None
+    game, players = value.get("gameData"), value.get("allPlayers")
+    if not isinstance(game, dict) or not isinstance(players, list) or len(players) > 20:
+        return None
+    seconds = game.get("gameTime")
+    if isinstance(seconds, bool) or not isinstance(seconds, int | float):
+        return None
+    if not 0 <= seconds < 86_400:  # also false for NaN
+        return None
+
+    left = MAX_MATCH_VALUES
+
+    def clean(item: Any, depth: int) -> Any:
+        nonlocal left
+        left -= 1
+        if left < 0 or depth > 8:
+            raise ValueError
+        if isinstance(item, str):
+            return _plain(item)
+        if item is None or isinstance(item, bool):
+            return item
+        if isinstance(item, int | float):
+            if not math.isfinite(item) or abs(item) > 1e12:
+                raise ValueError
+            return item
+        if isinstance(item, list):
+            return [clean(part, depth + 1) for part in item]
+        if isinstance(item, dict):
+            return {_plain(str(key)): clean(part, depth + 1) for key, part in item.items()}
+        raise ValueError
+
+    try:
+        # Not activePlayer: that is only there for somebody who plays.
+        cleaned = {"gameData": clean(game, 1), "allPlayers": clean(players, 1)}
+        events = value.get("events")
+        cleaned["events"] = clean(events, 1) if isinstance(events, dict) else {}
+    except (ValueError, OverflowError):
+        return None
+    return cleaned
+
+
+def clean_team_names(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        return {}
+    return {
+        side: _plain(value[side])[:60]
+        for side in ("blue", "red")
+        if isinstance(value.get(side), str) and value[side].strip()
+    }
+
+
+def clean_age(value: Any) -> float:
+    """How many seconds old the match data was when it was sent."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return 0.0
+    return float(value) if 0 <= value <= 60 else 0.0
+
+
+def _plain(text: str) -> str:
+    return text[:MAX_MATCH_TEXT].replace("<", "").replace(">", "")

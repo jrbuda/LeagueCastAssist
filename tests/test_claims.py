@@ -4,8 +4,10 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import threading
+import time
 from dataclasses import replace
 from typing import Any
 
@@ -43,7 +45,7 @@ from league_cast_assist.hub.errors import UNREACHABLE, HubError
 from league_cast_assist.hub.resources import ResourceWatcher, parse_sse
 from league_cast_assist.hub.token_store import TokenStore
 from league_cast_assist.ui.control_page import NEEDS, ControlPage, conflict_text
-from league_cast_assist.ui.hub_session import HubSession
+from league_cast_assist.ui.hub_session import HubCall, HubSession
 
 CHANNEL = "thearchiveslol"
 
@@ -605,6 +607,20 @@ def test_control_tab_follows_the_role(
         window.close()
         window.deleteLater()
         qapp.processEvents()
+
+
+def test_a_page_may_go_away_during_a_call(qapp) -> None:  # noqa: ANN001
+    # Qt ends the whole program when the object of a running thread is thrown away.
+    let_go = threading.Event()
+    call = HubCall(lambda: let_go.wait(5))
+    call.start()
+    del call
+    gc.collect()
+    let_go.set()
+    until = time.monotonic() + 5
+    while HubCall._running and time.monotonic() < until:
+        qapp.processEvents()
+    assert not HubCall._running
 
 
 class Skip:

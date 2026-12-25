@@ -160,6 +160,25 @@ class MatchStateReducer:
         await self._sync_pregame_to_state_async()
         return self._state
 
+    async def apply_room_match(
+        self, payload: dict, teams: dict[str, str], repeated: bool
+    ) -> MatchState:
+        """The producer's match, for a caster without a game of their own.
+
+        The phase stays out of it: nothing may take this for a game on this PC.
+        """
+        stalled = self._game_stalled
+        await self.apply_live_client_data(payload)
+        if repeated:  # the same data again says nothing about a pause
+            self._state.game_stalled = self._game_stalled = stalled
+        self._state.phase = "Match from the producer"
+        self._state.source = "room"
+        self._state.status = "Match from the producer"
+        self._state.playing = False
+        self._state.blue_team.display_name = teams.get("blue", self._state.blue_team.display_name)
+        self._state.red_team.display_name = teams.get("red", self._state.red_team.display_name)
+        return self._state
+
     async def apply_live_client_data(self, payload: dict) -> MatchState:
         self._forget_other_game(payload.get("allPlayers"))
         game_data = payload.get("gameData") if isinstance(payload.get("gameData"), dict) else {}

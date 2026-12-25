@@ -82,6 +82,7 @@ advertises a room to be scanned. The blast radius of a guessed code is bounded b
 | Room password | optional, ≤64 chars, stored as a sha256 digest in memory only |
 | Display name | 1–32 chars; blank gets `casterN`; a held name is a 409, never a takeover |
 | Stroke payload | 2 MB message, 500 strokes, 100k points |
+| Match shared by the producer | one per room, at most twice a second; text loses `<` and `>`, 20 players, 20k values; memory only |
 
 Cross-origin WebSocket handshakes are refused (an `Origin` that does not match the Host is a 403), so a
 web page on another site cannot reach a loopback relay a producer is running on their own machine.

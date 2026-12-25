@@ -6,6 +6,7 @@ import logging
 import threading
 import webbrowser
 from collections.abc import Callable
+from typing import ClassVar
 
 from PySide6.QtCore import QObject, QThread, Signal
 
@@ -18,10 +19,20 @@ LOGGER = logging.getLogger(__name__)
 class HubCall(QThread):
     """Runs ``call`` off the UI thread; ``error`` holds what to show if it failed."""
 
+    # Qt ends the whole program when a running thread's object goes away, as it would
+    # with a page that is closed during a call.
+    _running: ClassVar[set[HubCall]] = set()
+
     def __init__(self, call: Callable[[], object]) -> None:
         super().__init__()
         self._call = call
         self.error = ""
+        self._running.add(self)
+        self.finished.connect(self._ended)
+
+    def _ended(self) -> None:
+        self.wait()  # `finished` comes just before the thread really ends
+        self._running.discard(self)
 
     def run(self) -> None:
         try:

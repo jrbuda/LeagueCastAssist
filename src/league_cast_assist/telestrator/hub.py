@@ -30,11 +30,16 @@ from collections import deque
 from typing import Any
 
 from league_cast_assist.telestrator.protocol import (
+    MATCH_MIN_SECONDS,
+    MATCH_STALE_SECONDS,
     MAX_CHAT_HISTORY,
     MAX_CHAT_LENGTH,
     MAX_LAYERS,
     MAX_LISTENERS,
     MAX_PRODUCERS,
+    clean_age,
+    clean_match,
+    clean_team_names,
     new_layer,
     normalise_chat_target,
     normalise_chat_text,
@@ -93,6 +98,9 @@ class TelestratorHub:
         # already deduplicated from the previous process.
         self._message_session = uuid.uuid4().hex[:8]
         self._dirty = False
+        # The newest match data somebody shared, and when it came in.
+        self.match: dict[str, Any] | None = None
+        self.match_at = 0.0
 
     # ── membership ─────────────────────────────────────────────────────────
     def touch(self) -> None:
@@ -412,6 +420,59 @@ class TelestratorHub:
                 )
         return None
 
+    # ── the producer's match ───────────────────────────────────────────────
+    async def handle_match(self, data: dict[str, Any], sender: str) -> None:
+        """Pass the match on to everyone else in the room.
+
+        One person shares at a time. A producer (``lead``) takes over from somebody who
+        only happens to spectate the same game too.
+        """
+        now = time.monotonic()
+        lead = data.get("lead") is True
+        current = self.match
+        if current is not None and current["from"] != sender:
+            fresh = now - self.match_at < MATCH_STALE_SECONDS
+            if fresh and (current["lead"] or not lead):
+                return
+        elif current is not None and data.get("data") is not None:
+            if now - self.match_at < MATCH_MIN_SECONDS:
+                return
+
+        message: dict[str, Any] = {"type": "match", "from": sender, "lead": lead, "data": None}
+        if data.get("data") is None:
+            if current is None or current["from"] != sender:
+                return
+            self.match = None
+        else:
+            match = clean_match(data["data"])
+            if match is None:
+                return
+            message["data"] = match
+            message["teams"] = clean_team_names(data.get("teams"))
+            message["age"] = clean_age(data.get("age"))
+            self.match, self.match_at = message, now
+
+        self.touch()
+        payload = json.dumps(message, separators=(",", ":"))
+        others = [socket for name, socket in self.producers.items() if name != sender]
+        # Side by side: one slow connection must not hold up the others.
+        await asyncio.gather(*(self._send_match(socket, payload) for socket in others))
+
+    async def _send_match(self, socket: Any, payload: str) -> None:
+        try:
+            await asyncio.wait_for(socket.send_str(payload), 1.0)
+        except Exception:  # noqa: BLE001 - a dead peer cleans up on its own
+            LOGGER.debug("room %s: could not deliver the match", self.code, exc_info=True)
+
+    def match_payload(self) -> str | None:
+        """The match for somebody who just joined."""
+        waited = time.monotonic() - self.match_at
+        if self.match is None or waited > MATCH_STALE_SECONDS:
+            return None
+        return json.dumps(
+            {**self.match, "age": self.match["age"] + waited}, separators=(",", ":")
+        )
+
     # ── lifecycle ──────────────────────────────────────────────────────────
     def name_taken_by_other(self, name: str, instance: str) -> bool:
         """True when that name is live under a different client instance.
@@ -468,6 +529,8 @@ class TelestratorHub:
 
         self.producers.pop(name, None)
         self.producer_instances.pop(name, None)
+        if self.match is not None and self.match["from"] == name:
+            self.match = None  # so that somebody else may share at once
         self.touch()
         return True
 

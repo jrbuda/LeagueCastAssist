@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import httpx
@@ -24,6 +25,8 @@ from PySide6.QtWidgets import (
 from league_cast_assist import __version__
 from league_cast_assist.config import AppSettings, load_settings, music_db_path, save_settings
 from league_cast_assist.data.game_activity import ActivityEvent, GameActivityTracker
+from league_cast_assist.data.playback_sync import switch_playback_control_on
+from league_cast_assist.data.room_match import RoomMatch
 from league_cast_assist.hub.client import HubClient
 from league_cast_assist.hub.token_store import TokenStore
 from league_cast_assist.models import MatchState
@@ -42,7 +45,7 @@ from league_cast_assist.ui.media_download_dialog import MediaDownloadDialog
 from league_cast_assist.ui.music_page import MusicPage
 from league_cast_assist.ui.music_strip import MusicStrip
 from league_cast_assist.ui.now_playing_window import NowPlayingWindow
-from league_cast_assist.ui.onboarding import FirstLaunchDialog
+from league_cast_assist.ui.onboarding import FirstLaunchDialog, LeaguePlaybackDialog
 from league_cast_assist.ui.roles import RoleDialog, shows_hub, shows_match, shows_music
 from league_cast_assist.ui.settings_dialog import SettingsDialog
 from league_cast_assist.ui.sign_in_prompt import SignInPrompt
@@ -131,6 +134,7 @@ class MainWindow(QMainWindow):
             asked = self._ask_role_if_needed()
             if self._match_enabled():  # the pictures are only on the Match tab
                 self._show_first_launch_if_needed()
+            self._ask_league_playback_if_needed()
             if asked:
                 self._offer_sign_in()
                 start_on_control = shows_hub(self._settings.ui.role)
@@ -191,6 +195,7 @@ class MainWindow(QMainWindow):
 
         if start_worker:
             self._start_worker()
+            self._keep_league_playback_on()
             # Not for someone who just signed in at the first-start prompt.
             remembered = self._settings.hub.user_id and self._hub.client.user is None
             if shows_hub(self._settings.ui.role) and remembered:
@@ -220,7 +225,8 @@ class MainWindow(QMainWindow):
         header.addWidget(title)
         header.addSpacing(12)
 
-        self._match_page = MatchPage(self._settings)
+        self._room_match = RoomMatch()
+        self._match_page = MatchPage(self._settings, room_match=self._room_match)
         self._music_page = MusicPage(
             self._settings,
             self._library,
@@ -239,6 +245,16 @@ class MainWindow(QMainWindow):
             save_settings=lambda: save_settings(self._settings),
         )
         self._tabs.addTab(self._control_page, "Control")
+        self._telestrator_page.set_match_sharing(
+            self._room_match,
+            self._control_page.live_game_data.newest,
+            lambda: {
+                "blue": self._state.blue_team.display_name,
+                "red": self._state.red_team.display_name,
+            },
+        )
+        self._match_page.room_bar.delay_changed.connect(self._remember_match_delay)
+        self._match_page.room_bar.may_change_league = lambda: bool(self._settings.league_playback)
         for page, text in (
             (self._match_page, "Players, items and graphs of the match on this PC"),
             (
@@ -393,6 +409,19 @@ class MainWindow(QMainWindow):
         save_settings(self._settings)
         return True
 
+    def _ask_league_playback_if_needed(self) -> None:
+        if self._settings.league_playback is None:
+            self._settings.league_playback = bool(LeaguePlaybackDialog(self).exec())
+            save_settings(self._settings)
+
+    def _keep_league_playback_on(self) -> None:
+        """At every start, because a new installation of League has it off again."""
+        if self._settings.league_playback:
+            # Finding League can take seconds.
+            threading.Thread(
+                target=switch_playback_control_on, name="lca-league-setting", daemon=True
+            ).start()
+
     def _offer_sign_in(self) -> None:
         """A producer who just picked the role is asked once; skipping is fine."""
         if shows_hub(self._settings.ui.role) and not self._hub.client.signed_in:
@@ -452,7 +481,7 @@ class MainWindow(QMainWindow):
     def _start_worker(self) -> None:
         self._restart_after_stop = False
         self._thread, self._worker = start_data_worker(
-            self._settings, self._control_page.live_game_data.update
+            self._settings, self._control_page.live_game_data.update, self._room_match
         )
         self._worker.state_updated.connect(self._update_state)
         self._worker.status_updated.connect(self._league_status.setText)
@@ -461,6 +490,10 @@ class MainWindow(QMainWindow):
         self._worker.finished.connect(self._on_worker_finished)
         self._thread.finished.connect(self._on_thread_finished)
         self._thread.start()
+
+    def _remember_match_delay(self, seconds: int) -> None:
+        self._settings.telestrator.match_delay_seconds = seconds
+        save_settings(self._settings)
 
     def _restart_worker(self) -> None:
         if self._worker is not None and self._thread is not None and self._thread.isRunning():
@@ -877,6 +910,7 @@ class MainWindow(QMainWindow):
         save_settings(self._settings)
         self._telestrator_page.apply_settings(self._settings)
         self._match_page.set_hover_to_describe(self._settings.ui.hover_to_describe)
+        self._keep_league_playback_on()
         self._apply_media_root()
         self._music_page.apply_settings(self._settings)
         self._activity.set_idle_delay(self._settings.focus.idle_return_delay_seconds)

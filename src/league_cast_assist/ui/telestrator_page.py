@@ -13,11 +13,14 @@ import logging
 import secrets
 import time
 from collections import deque
+from collections.abc import Callable
+from typing import Any
 from urllib.parse import quote
 
 from PySide6.QtCore import QRect, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QHBoxLayout,
@@ -34,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from league_cast_assist.config import AppSettings, save_settings
+from league_cast_assist.data.room_match import RoomMatch
 from league_cast_assist.telestrator import ControlLink
 from league_cast_assist.telestrator.protocol import (
     MAX_LAYERS,
@@ -188,6 +192,9 @@ class _WindowPickerDialog(QDialog):
             super().accept()
 
 
+SHARE_EVERY_MS = 500  # looks for news; the game is asked every two seconds
+
+
 class TelestratorPage(QWidget):
     page_title = "Telestrator"
 
@@ -217,8 +224,18 @@ class TelestratorPage(QWidget):
         self._poll.timeout.connect(self._drain_events)
         self._poll.start()
 
+        # Match sharing; the main window hands over where the match comes from.
+        self._room_match = RoomMatch()
+        self._own_match: Callable[[], tuple[float, dict[str, Any]] | None] = lambda: None
+        self._team_names: Callable[[], dict[str, str]] = dict
+        self._last_shared: dict[str, Any] | None = None
+
         self._build()
         self._refresh_links()
+        self._share_timer = QTimer(self)
+        self._share_timer.setInterval(SHARE_EVERY_MS)
+        self._share_timer.timeout.connect(self._share_match)
+        self._share_timer.start()
 
         if normalise_room(self._settings.telestrator.room_code):
             self._set_status("Not joined — press Join room.", STATUS_IDLE)
@@ -292,7 +309,8 @@ class TelestratorPage(QWidget):
         layout.addWidget(
             _step(
                 "1. Paste the room code your producer sent you and press Join room.\n"
-                "2. Press Start drawing, then click the window you want to draw on."
+                "2. Press Start drawing, then click the window you want to draw on.\n"
+                "When your producer spectates a match, it shows in your Match tab too."
             )
         )
 
@@ -356,6 +374,19 @@ class TelestratorPage(QWidget):
         code_row.addStretch(1)
         layout.addLayout(code_row)
         layout.addWidget(self._link_row("OBS overlay", "overlay", OVERLAY_URL_HINT))
+
+        share_row = QHBoxLayout()
+        self._share_check = QCheckBox("Share the match with this room")
+        self._share_check.setChecked(self._settings.telestrator.share_match)
+        self._share_check.setToolTip(
+            "Casters in this room see your match in their Match tab without spectating it. "
+            "They can also set their game to your clock."
+        )
+        self._share_check.toggled.connect(self._on_share_toggled)
+        share_row.addWidget(self._share_check)
+        self._share_status = _muted("")
+        share_row.addWidget(self._share_status, 1)
+        layout.addLayout(share_row)
 
         header = QHBoxLayout()
         self._casters_summary = QLabel("Nobody is connected.")
@@ -541,6 +572,7 @@ class TelestratorPage(QWidget):
         self._update_buttons()
 
     def _leave(self) -> None:
+        self._stop_sharing()
         self._stop_drawing()
         self._disconnect()
         self._joined = False
@@ -556,6 +588,71 @@ class TelestratorPage(QWidget):
             self._comms_window.hide()
         self._set_status("Not joined.", STATUS_IDLE)
         self._update_buttons()
+
+    # ── sharing the match ──────────────────────────────────────────────────
+    def set_match_sharing(
+        self,
+        room_match: RoomMatch,
+        own_match: Callable[[], tuple[float, dict[str, Any]] | None],
+        team_names: Callable[[], dict[str, str]],
+    ) -> None:
+        self._room_match = room_match
+        self._own_match = own_match
+        self._team_names = team_names
+
+    def _on_share_toggled(self, on: bool) -> None:
+        self._settings.telestrator.share_match = on
+        save_settings(self._settings)
+        self._share_match()
+
+    @property
+    def _is_lead(self) -> bool:
+        """The room's producer, not just someone who spectates the same match."""
+        settings = self._settings.telestrator
+        return self._settings.ui.role == "producer" or (
+            bool(settings.own_room_code) and settings.own_room_code == settings.room_code
+        )
+
+    def _share_match(self) -> None:
+        self._share_status.setText(self._share_now())
+
+    def _share_now(self) -> str:
+        """Share what is new; returns what to tell the producer."""
+        link = self._link
+        if self._settings.ui.role == "caster" or not self._share_check.isChecked():
+            self._stop_sharing()
+            return ""
+        if link is None or not link.connected:
+            self._last_shared = None  # the room forgot it too
+            return "Starts when you join the room."
+        if not link.shares_match:
+            return "This room server cannot do that yet."
+        other = self._room_match.newest
+        if other is not None and self._room_match.fresh and (other.lead or not self._is_lead):
+            self._last_shared = None
+            return f"{other.sender} shares the match with this room."
+        own = self._own_match()
+        if own is None:
+            self._stop_sharing()
+            return "Starts when you spectate a match."
+        age, match = own
+        me = match.get("activePlayer")
+        if isinstance(me, dict) and me and "error" not in me:
+            self._stop_sharing()
+            return "Not while you play in the match yourself."
+        if match is not self._last_shared:
+            parts = {key: match.get(key) for key in ("gameData", "allPlayers", "events")}
+            if link.send_match(
+                {"lead": self._is_lead, "age": age, "teams": self._team_names(), "data": parts}
+            ):
+                self._last_shared = match
+        return "Casters in this room see your match."
+
+    def _stop_sharing(self) -> None:
+        if self._last_shared is not None:
+            self._last_shared = None
+            if self._link is not None:
+                self._link.send_match({"data": None})
 
     def _clear_messages(self) -> None:
         self._messages.clear()
@@ -586,6 +683,7 @@ class TelestratorPage(QWidget):
             on_event=lambda event: self._events.append(
                 (str(event.get("type") or "event"), event)
             ),
+            on_match=self._room_match.put,
         )
         self._link.start()
         self._comms_panel.set_connected(False)
@@ -598,6 +696,8 @@ class TelestratorPage(QWidget):
         if self._link is not None:
             self._link.stop()
             self._link = None
+        self._last_shared = None
+        self._room_match.clear()
 
     # ── UI updates ─────────────────────────────────────────────────────────
     def _drain_events(self) -> None:
@@ -1017,6 +1117,7 @@ class TelestratorPage(QWidget):
             ]
         )
         self._room_edit.setText(code)
+        self._settings.telestrator.own_room_code = code
         self._on_room_changed()
 
     def _on_room_changed(self) -> None:
@@ -1047,6 +1148,8 @@ class TelestratorPage(QWidget):
 
     def shutdown(self) -> None:
         """Stop every background worker (called when the app closes)."""
+        self._share_timer.stop()
+        self._stop_sharing()
         self._poll.stop()
         self._stop_drawing()
         self._disconnect()
