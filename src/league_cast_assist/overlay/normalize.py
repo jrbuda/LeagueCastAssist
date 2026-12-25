@@ -1,7 +1,8 @@
 """The roster the overlay relay takes, from Riot's ``allgamedata``.
 
 A port of ``normalize()`` in TATwitchHoverExtension's ``bridge.py``. The Twitch extension reads
-this shape, so the output must stay the same: see ``tests/fixtures/overlay``.
+this shape, so the output must stay the same: see ``tests/fixtures/overlay``. One difference: a
+side without all of its roles stays in the game's own order instead of being sorted by name.
 """
 
 from __future__ import annotations
@@ -20,6 +21,15 @@ DISCONNECTED: dict[str, Any] = {
 }
 
 
+def _role(player: dict[str, Any]) -> int:
+    return POSITION_ORDER.get(str(player.get("position", "")).upper(), 99)
+
+
+def roles_known(roster: dict[str, Any]) -> bool:
+    """Whether the players are certainly in the order of the HUD's portraits."""
+    return all(_role(player) < 99 for side in ("blue", "red") for player in roster[side])
+
+
 def normalize(all_game_data: dict[str, Any]) -> dict[str, Any]:
     """``championName`` stays as the client says it; the overlay looks the names up itself."""
     players = all_game_data.get("allPlayers") or []
@@ -27,12 +37,8 @@ def normalize(all_game_data: dict[str, Any]) -> dict[str, Any]:
 
     for side, riot_side in (("blue", "ORDER"), ("red", "CHAOS")):
         group = [p for p in players if str(p.get("team", "")).upper() == riot_side]
-        group.sort(
-            key=lambda p: (
-                POSITION_ORDER.get(str(p.get("position", "")).upper(), 99),
-                str(p.get("riotId") or p.get("summonerName") or ""),
-            )
-        )
+        if all(_role(player) < 99 for player in group):
+            group.sort(key=_role)
         for index, player in enumerate(group[:5]):
             scores = player.get("scores") or {}
             teams[side].append(

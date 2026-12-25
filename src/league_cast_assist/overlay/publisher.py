@@ -15,7 +15,7 @@ import httpx
 from league_cast_assist.hub.claims import ClaimSession
 from league_cast_assist.hub.errors import BAD_RESPONSE, UNREACHABLE, HubError
 from league_cast_assist.net import options
-from league_cast_assist.overlay.normalize import DISCONNECTED, normalize
+from league_cast_assist.overlay.normalize import DISCONNECTED, normalize, roles_known
 
 LOGGER = logging.getLogger(__name__)
 
@@ -55,6 +55,7 @@ class Published:
     channel: str
     in_game: bool
     error: str = ""
+    order_known: bool = True  # False: the game did not say who plays which role
 
 
 class OverlayPublisher:
@@ -125,7 +126,9 @@ class OverlayPublisher:
                 LOGGER.info("Overlay publishing works again")
             self._failures = 0
             self._next_at = now + EVERY
-        self.last = Published(datetime.now(), channel, bool(roster["connected"]), error)
+        self.last = Published(
+            datetime.now(), channel, bool(roster["connected"]), error, roles_known(roster)
+        )
         self._on_change()
 
     def health(self, channel: str) -> dict[str, Any] | None:

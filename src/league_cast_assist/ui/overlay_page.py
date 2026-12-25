@@ -39,6 +39,14 @@ class OverlayPage(QWidget):
         self.hint.setStyleSheet(TODO)
         self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
+        self.order = QLabel(
+            "The game does not say who plays which role, so the cards follow the game's own "
+            "order. Please hover over a few champions on Twitch: if a card belongs to another "
+            "player, put the players in the usual order (top, jungle, mid, bot, support)."
+        )
+        self.order.setStyleSheet(TODO)
+        self.order.setWordWrap(True)
+        layout.addWidget(self.order)
         form = QFormLayout()
         self.channel, self.publishing, self.last, self.relay = (QLabel() for _ in range(4))
         for title, label in (
@@ -108,6 +116,9 @@ class OverlayPage(QWidget):
     def render_all(self) -> None:
         channel, last = self._publisher.channel, self._publisher.last
         self.hint.setVisible(channel is None)
+        self.order.setVisible(
+            channel is not None and last is not None and not last.error and not last.order_known
+        )
         self.channel.setText(channel or NONE)
         self.publishing.setText("On" if channel else "Off")
         if channel is None or last is None or last.channel != channel:
