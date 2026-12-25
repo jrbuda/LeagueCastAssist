@@ -163,14 +163,15 @@ class ThreeViewPage(QWidget):
         self._calls: dict[str, HubCall] = {}
         self._acted = 0  # an answer from before an action finished is old
         self._closing = False
+        self._leading = False  # just claimed: scroll to the next step once it is known
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        outer.addWidget(scroll)
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        outer.addWidget(self._scroll)
         body = QWidget()
-        scroll.setWidget(body)
+        self._scroll.setWidget(body)
         self._layout = QVBoxLayout(body)
         self._layout.addWidget(
             muted(
@@ -218,7 +219,7 @@ class ThreeViewPage(QWidget):
         return button
 
     def _build_players(self) -> None:
-        _box, layout = self._group("1. Players")
+        self.players_box, layout = self._group("1. Players")
         layout.addWidget(
             _plain(
                 "A node can only watch a match when a friend of its League account plays in it. "
@@ -631,6 +632,30 @@ class ThreeViewPage(QWidget):
         self._help.show()
         self._help.raise_()
 
+    # ── what comes next ────────────────────────────────────────────────────
+    def lead_to_next_step(self) -> None:
+        """Bring the first unfinished step to the top, once it is known who has accepted."""
+        self._leading = True
+        self._lead()
+
+    def _next_step(self) -> QGroupBox | None:
+        names = {name.casefold() for name in self._names()}
+        if not names:
+            return self.players_box
+        nodes = self.held
+        if not self._friends.keys() >= set(nodes):
+            return None  # the nodes are still being asked
+        if all(names & (self._friends[node] or set()) for node in nodes):
+            return self.attach_box
+        return self.friends_box
+
+    def _lead(self) -> None:
+        if not self._leading or (step := self._next_step()) is None:
+            return
+        self._leading = False
+        # Boxes and labels that were just filled or hidden get their new heights first.
+        QTimer.singleShot(50, self, lambda: self._scroll.verticalScrollBar().setValue(step.y()))
+
     # ── drawing ────────────────────────────────────────────────────────────
     def render_all(self) -> None:
         if self._steering and not self._closing:
@@ -672,6 +697,7 @@ class ThreeViewPage(QWidget):
         )
         self.address.setStyleSheet(ERROR if trouble else "")
         self.copy.setEnabled(not self.feed_server.error)
+        self._lead()
 
     def _render_friends(self, players: list[str], valid: bool) -> None:
         nodes = self.held

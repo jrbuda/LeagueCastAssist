@@ -444,6 +444,29 @@ def test_the_claim_tab_says_what_comes_next(qapp, page) -> None:  # noqa: ANN001
     assert page._next.text() == "Claimed. Next: open the VoiceBots or Three-lane view tab above."
 
 
+def test_claiming_the_three_lane_view_opens_its_tab(page, fake) -> None:  # noqa: ANN001
+    def press(button) -> None:  # noqa: ANN001
+        from test_voicebots import wait_for  # it takes its fixtures from this file
+
+        button.click()
+        wait_for(lambda: page.worker is None)
+
+    page._on_doc(doc(*nodes()))
+    box(page, "voicebots").setChecked(True)
+    press(page._claim)
+    assert page.tabs.currentIndex() == 0  # only the three-lane view has steps to follow
+    box(page, "threeview").setChecked(True)
+    fake.fail = [HubError(409, "claimed_by_other", "taken")]
+    press(page._update)
+    assert page.tabs.currentIndex() == 0 and not page._note.isHidden()
+    press(page._update)
+    assert page.tabs.currentWidget() is page.threeview_page
+    page.tabs.setCurrentIndex(0)
+    box(page, "voicebots").setChecked(False)
+    press(page._update)
+    assert page.tabs.currentIndex() == 0  # it was held already
+
+
 def test_a_held_mode_blocks_the_other_box(page) -> None:  # noqa: ANN001
     held_by = {"claim_id": "clm_x", "name": "Ana", "channel": "thearchiveslol2"}
     page._on_doc(doc({"id": "autostream:thearchiveslol2", "available": True, "held_by": held_by}))

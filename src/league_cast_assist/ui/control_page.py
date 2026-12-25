@@ -382,13 +382,13 @@ class ControlPage(QWidget):
     def _claim_clicked(self) -> None:
         channel = self._channel.currentText()
         wanted = [r for r in self._resource_ids() if r in self._ticked]
-        self._run(lambda: self.claim_session.create(channel, wanted))
+        self._run(lambda: self.claim_session.create(channel, wanted), self._lead_on())
 
     def _update_clicked(self) -> None:
         held = set(self.claim_session.resources)
         add = sorted(self._ticked - held)
         remove = sorted(held - self._ticked)
-        self._run(lambda: self.claim_session.change(add, remove))
+        self._run(lambda: self.claim_session.change(add, remove), self._lead_on())
 
     def _release_clicked(self) -> None:
         self._run(self.claim_session.release)
@@ -397,7 +397,18 @@ class ControlPage(QWidget):
         session = self.claim_session
         self._run(session.still_here if yes else session.release_machines)
 
-    def _run(self, call: Callable[[], object]) -> None:
+    def _lead_on(self) -> Callable[[], None]:
+        """Whoever claims the three-lane view goes on there, at the step that comes next."""
+        had = self.claim_session.holds("threeview")
+
+        def go() -> None:
+            if not had and self.claim_session.holds("threeview"):
+                self.tabs.setCurrentWidget(self.threeview_page)
+                self.threeview_page.lead_to_next_step()
+
+        return go
+
+    def _run(self, call: Callable[[], object], then: Callable[[], None] | None = None) -> None:
         if self._call is not None:
             return
         self._message = ""
@@ -412,11 +423,13 @@ class ControlPage(QWidget):
                 raise
 
         self._call = HubCall(guarded)
-        self._call.finished.connect(lambda: self._done(holder))
+        self._call.finished.connect(lambda: self._done(holder, then))
         self._call.start()
         self._render()
 
-    def _done(self, holder: dict[str, HubError]) -> None:
+    def _done(
+        self, holder: dict[str, HubError], then: Callable[[], None] | None = None
+    ) -> None:
         call, self._call = self._call, None
         if call is not None:
             call.wait()
@@ -429,6 +442,8 @@ class ControlPage(QWidget):
         if self._pending_channels:
             self._set_channels(self._pending_channels)
         self._render()
+        if then is not None and not self._message:
+            then()
 
     def _set_channels(self, channels: list[str]) -> None:
         self._channels = channels
