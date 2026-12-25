@@ -1,6 +1,6 @@
 # LCA integration contract
 
-**Status:** agreed (LeagueCastAssist#8). **Version:** 1.10.0.
+**Status:** agreed (LeagueCastAssist#8). **Version:** 1.10.1.
 
 This document is the single source of truth for how LeagueCastAssist (LCA), the LCA Hub,
 VoiceBots, the overlay relay and LeagueStream work together. Every integration issue is
@@ -655,7 +655,7 @@ Applies to **every** server the panel manages. The hub decides who may see and u
 - State, caches, ETags and stats warm-up are kept **per channel**. No code path reads or
   writes a channel other than the one named in the request.
 - `GET /api/state?channel=<channel>` stays public (it is what viewers read).
-- The old shared publish token is removed one release after LCA publishing ships.
+- A claim token is the only way to publish.
 
 ### 11.3 LeagueStream portal and orchestrator
 
@@ -806,7 +806,7 @@ change: one node watches the kill feed and timeline.
 
 ### 11.4 Media server
 - `GET /music/manifest.json` and `/media/*` accept an access token with `media:read`.
-- The legacy shared token keeps working for one release, then is disabled.
+- A hub token is the only way in.
 
 ### 11.5 LCA
 - Producer role only.
